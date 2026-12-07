@@ -350,6 +350,12 @@ export default function BillEntryPage() {
   const [translatingExcel, setTranslatingExcel] = useState(false);
   const [translatingProgress, setTranslatingProgress] = useState(0);
 
+  // Cancel Sale Modal States
+  const [cancelModalBill, setCancelModalBill] = useState(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelRefundMode, setCancelRefundMode] = useState("refunded");
+  const [cancelBusy, setCancelBusy] = useState(false);
+
   // Previous Due / Advance Entry States
   const [prevEntry, setPrevEntry] = useState({
     date: today(),
@@ -1219,6 +1225,72 @@ export default function BillEntryPage() {
     }
   }
 
+  // Cancel / Restore Sale Handlers
+  function openCancelModal(b) {
+    setCancelModalBill(b);
+    setCancelReason("");
+    setCancelRefundMode("refunded");
+  }
+
+  async function handleConfirmCancelBill(e) {
+    e.preventDefault();
+    if (!cancelModalBill) return;
+    setCancelBusy(true);
+    try {
+      const res = await fetch(`/api/bill-entry/${cancelModalBill.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "cancel",
+          reason: cancelReason,
+          refundMode: Number(cancelModalBill.client_payment || 0) > 0 ? cancelRefundMode : "refunded",
+        }),
+      });
+      if (res.status === 401) {
+        router.replace("/");
+        return;
+      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(d.error || "Failed to cancel sale", "error");
+        return;
+      }
+      setSuccessMsg(`Bill #${cancelModalBill.bill_no || cancelModalBill.id} marked as Cancelled.`);
+      setCancelModalBill(null);
+      setSelectedBillForModal(null);
+      await loadData();
+    } catch (err) {
+      showToast("Failed to cancel sale: " + err.message, "error");
+    } finally {
+      setCancelBusy(false);
+    }
+  }
+
+  async function handleRestoreCancelledBill(b) {
+    if (!(await askConfirm(`Restore Cancelled Bill #${b.bill_no || b.id} back to Active?`, false))) return;
+    try {
+      const res = await fetch(`/api/bill-entry/${b.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restore" }),
+      });
+      if (res.status === 401) {
+        router.replace("/");
+        return;
+      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(d.error || "Failed to restore sale", "error");
+        return;
+      }
+      setSuccessMsg(`Bill #${b.bill_no || b.id} restored to Active.`);
+      setSelectedBillForModal(null);
+      await loadData();
+    } catch (err) {
+      showToast("Failed to restore sale: " + err.message, "error");
+    }
+  }
+
   // Delete Bill (Moves to Recycle Bin)
   async function handleDelete(id, bNo) {
     if (!(await askConfirm(`Move Bill #${bNo || id} to Recycle Bin?`, true))) return false;
@@ -1692,17 +1764,33 @@ export default function BillEntryPage() {
       let running = 0;
       sorted.forEach((b) => {
         const prev = running;
-        const totalBill = Math.round((Number(b.total_bill) || 0) * 100) / 100;
-        const payment = Math.round((Number(b.client_payment) || 0) * 100) / 100;
-        let net = Math.round((Number(b.due_advance) || (totalBill - payment)) * 100) / 100;
+        const isCancelled = b.status === "cancelled";
+        const totalBill = isCancelled ? 0 : Math.round((Number(b.total_bill) || 0) * 100) / 100;
+        const payment = isCancelled
+          ? (b.cancel_refund_mode === "keep_advance" ? Math.round((Number(b.client_payment) || 0) * 100) / 100 : 0)
+          : Math.round((Number(b.client_payment) || 0) * 100) / 100;
+
+        const discountVal = isCancelled ? 0 : Math.round((Number(b.discount) || 0) * 100) / 100;
+        const itemsArr = Array.isArray(b.items) ? b.items : [];
+        const itemsSum = itemsArr.reduce((s, it) => s + (parseFloat(it?.subtotal) || 0), 0);
+        const grossBill = Math.round((itemsSum + (Number(b.labour_charge) || 0) + (Number(b.transport_cost) || 0)) * 100) / 100;
+        const settlementDiscount = (!isCancelled && !b.is_opening_balance && discountVal > 0 && totalBill === 0)
+          ? Math.max(0, Math.round((discountVal - grossBill) * 100) / 100)
+          : 0;
+
+        let net = isCancelled
+          ? -payment
+          : b.is_opening_balance
+            ? Math.round((Number(b.due_advance) || (totalBill - payment)) * 100) / 100
+            : Math.round((totalBill - settlementDiscount - payment) * 100) / 100;
         if (Math.abs(net) < 0.005) net = 0;
 
         let dueThisBill = 0;
         let advanceThisBill = 0;
         let dueReceived = 0;
 
-        if (totalBill - payment >= 0.005) {
-          const shortfall = Math.round((totalBill - payment) * 100) / 100;
+        if (totalBill - payment - settlementDiscount >= 0.005) {
+          const shortfall = Math.round((totalBill - payment - settlementDiscount) * 100) / 100;
           if (prev <= -0.005) {
             // Customer had previous advance balance
             const availableAdvance = Math.abs(prev);
@@ -1714,13 +1802,14 @@ export default function BillEntryPage() {
           } else {
             dueThisBill = shortfall;
           }
-        } else if (payment - totalBill >= 0.005) {
-          const excess = Math.round((payment - totalBill) * 100) / 100;
+        } else if (payment + settlementDiscount - totalBill >= 0.005) {
+          const cashExcess = Math.max(0, Math.round((payment - totalBill) * 100) / 100);
+          const totalCredit = Math.round((cashExcess + settlementDiscount) * 100) / 100;
           if (prev >= 0.005) {
-            dueReceived = Math.round(Math.min(prev, excess) * 100) / 100;
-            advanceThisBill = Math.round(Math.max(0, excess - prev) * 100) / 100;
+            dueReceived = Math.round(Math.min(prev, cashExcess) * 100) / 100;
+            advanceThisBill = Math.round(Math.max(0, totalCredit - prev) * 100) / 100;
           } else {
-            advanceThisBill = excess;
+            advanceThisBill = totalCredit;
           }
         }
 
@@ -1733,6 +1822,11 @@ export default function BillEntryPage() {
           dueThisBill,
           advanceThisBill,
           dueReceived,
+          settlementDiscount,
+          isCancelled,
+          effectiveTotalBill: totalBill,
+          effectivePayment: payment,
+          effectiveDueAdvance: net,
         });
       });
 
@@ -1818,9 +1912,9 @@ export default function BillEntryPage() {
       if (b.customer_mobile) entry.mobile = b.customer_mobile;
       if (!entry.address && b.customer_address) entry.address = b.customer_address;
       entry.bills.push(b);
-      entry.totalBilled += Number(b.total_bill) || 0;
-      entry.totalPaid += Number(b.client_payment) || 0;
-      entry.netDue += Number(b.due_advance) || 0;
+      entry.totalBilled += Number(b.effectiveTotalBill ?? b.total_bill) || 0;
+      entry.totalPaid += Number(b.effectivePayment ?? b.client_payment) || 0;
+      entry.netDue += Number(b.effectiveDueAdvance ?? b.due_advance) || 0;
     });
 
     return Array.from(map.values())
@@ -1924,12 +2018,26 @@ export default function BillEntryPage() {
     router.refresh();
   }
 
-  // Stats — exclude opening balance entries from financial totals
-  const realBills = bills.filter((b) => !b.is_opening_balance);
+  // Stats — exclude opening balance & cancelled entries from financial totals
+  const realBills = bills.filter((b) => !b.is_opening_balance && b.status !== "cancelled");
   const totalBillsCount = realBills.length;
   const sumTotalBills = realBills.reduce((s, b) => s + (Number(b.total_bill) || 0), 0);
-  const sumTotalPaid = realBills.reduce((s, b) => s + (Number(b.client_payment) || 0), 0);
-  const sumTotalDue = realBills.reduce((s, b) => s + (Number(b.due_advance) || 0), 0);
+  const sumTotalPaid = bills
+    .filter((b) => !b.is_opening_balance)
+    .reduce((s, b) => {
+      if (b.status === "cancelled") {
+        return s + (b.cancel_refund_mode === "keep_advance" ? (Number(b.client_payment) || 0) : 0);
+      }
+      return s + (Number(b.client_payment) || 0);
+    }, 0);
+  const sumTotalDue = bills
+    .filter((b) => !b.is_opening_balance)
+    .reduce((s, b) => {
+      if (b.status === "cancelled") {
+        return s - (b.cancel_refund_mode === "keep_advance" ? (Number(b.client_payment) || 0) : 0);
+      }
+      return s + (Number(b.due_advance) || 0);
+    }, 0);
 
   // Dedicated calculations for Top KPI Cards (filtered strictly by kpiRange)
   const { kpiTotalInvoices, kpiTotalBilled, kpiTotalCollected } = useMemo(() => {
@@ -1941,6 +2049,13 @@ export default function BillEntryPage() {
       if (b.is_opening_balance) return; // exclude opening balance / prev due entries
       const d = b.bill_date ? String(b.bill_date).slice(0, 10) : "";
       if (kpiMode !== "all" && (d < kpiRange.from || d > kpiRange.to)) return;
+
+      if (b.status === "cancelled") {
+        if (b.cancel_refund_mode === "keep_advance") {
+          totalCollected += Number(b.client_payment || 0);
+        }
+        return;
+      }
 
       count += 1;
       totalBilled += Number(b.total_bill || 0);
@@ -2026,6 +2141,10 @@ export default function BillEntryPage() {
     () => latestCustomerBills.filter((b) => Math.abs(Number(b.customerFinalBalance)) < 0.005).length,
     [latestCustomerBills]
   );
+  const cancelledBillsCount = useMemo(
+    () => targetBillsPool.filter((b) => b.status === "cancelled").length,
+    [targetBillsPool]
+  );
 
   const dueCustomersCount = useMemo(
     () => customerIdGroups.filter((g) => (Number(g.netDue) || 0) >= 0.005).length,
@@ -2052,6 +2171,8 @@ export default function BillEntryPage() {
       list = latestCustomerBills.filter((b) => Number(b.customerFinalBalance) <= -0.005);
     } else if (balanceFilter === "paid") {
       list = latestCustomerBills.filter((b) => Math.abs(Number(b.customerFinalBalance)) < 0.005);
+    } else if (balanceFilter === "cancelled") {
+      list = durationFilteredBills.filter((b) => b.status === "cancelled");
     } else {
       list = durationFilteredBills;
     }
@@ -2080,8 +2201,10 @@ export default function BillEntryPage() {
     const customerLatestBillMap = new Map();
 
     filteredBills.forEach((b) => {
-      const tb = Number(b.total_bill || 0);
-      const cp = Number(b.client_payment || 0);
+      const tb = b.status === "cancelled" ? 0 : Number(b.total_bill || 0);
+      const cp = b.status === "cancelled"
+        ? (b.cancel_refund_mode === "keep_advance" ? Number(b.client_payment || 0) : 0)
+        : Number(b.client_payment || 0);
       const dtb = Number(b.dueThisBill || 0);
       const atb = Number(b.advanceThisBill || 0);
       const dr = Number(b.dueReceived || 0);
@@ -4542,6 +4665,39 @@ export default function BillEntryPage() {
                   {paidBillsCount}
                 </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setBalanceFilter("cancelled")}
+                style={{
+                  padding: "4px 7px",
+                  fontSize: "0.74rem",
+                  ...(balanceFilter === "cancelled"
+                    ? { background: "#dc2626", color: "#ffffff", borderColor: "#dc2626" }
+                    : {}),
+                }}
+                className={`be-duration-btn ${balanceFilter === "cancelled" ? "active" : ""}`}
+              >
+                <span>Cancelled</span>
+                <span
+                  style={{
+                    fontSize: "0.65rem",
+                    padding: "0 4px",
+                    minWidth: 15,
+                    height: 15,
+                    lineHeight: "15px",
+                    borderRadius: 999,
+                    background: balanceFilter === "cancelled" ? "rgba(255,255,255,0.22)" : "#fee2e2",
+                    color: balanceFilter === "cancelled" ? "#ffffff" : "#b91c1c",
+                    fontWeight: 700,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {cancelledBillsCount}
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -4588,6 +4744,7 @@ export default function BillEntryPage() {
                       <tr
                         onClick={() => setSelectedBillForModal(b)}
                         className={`be-row-interactive ${isExpanded ? "expanded" : ""}`}
+                        style={b.status === "cancelled" ? { background: "#fef2f2", opacity: 0.85 } : undefined}
                         title="Click to view full order details in Pop-up"
                       >
                         <td
@@ -4624,6 +4781,23 @@ export default function BillEntryPage() {
                         <td style={{ fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                             <span>{b.bill_no || "—"}</span>
+                            {b.status === "cancelled" && (
+                              <span style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                fontSize: "0.62rem",
+                                fontWeight: 800,
+                                background: "#fee2e2",
+                                color: "#b91c1c",
+                                border: "1px solid #fecaca",
+                                borderRadius: "4px",
+                                padding: "1px 5px",
+                                whiteSpace: "nowrap",
+                                letterSpacing: "0.03em",
+                              }}>
+                                CANCELLED
+                              </span>
+                            )}
                             {b.is_opening_balance && (
                               <span style={{
                                 display: "inline-flex",
@@ -4662,7 +4836,7 @@ export default function BillEntryPage() {
                             </div>
                           )}
                         </td>
-                        <td style={{ textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                        <td style={{ textAlign: "right", fontWeight: 700, color: b.status === "cancelled" ? "#94a3b8" : "#0f172a", whiteSpace: "nowrap", textDecoration: b.status === "cancelled" ? "line-through" : "none" }}>
                           ৳ {fmt(totalBill)}
                         </td>
                         <td style={{ textAlign: "right", color: invoicePayment >= 0.005 ? "#059669" : "var(--be-text-muted)", fontWeight: 700, whiteSpace: "nowrap" }}>
@@ -4676,6 +4850,11 @@ export default function BillEntryPage() {
                         </td>
                         <td style={{ textAlign: "right", fontWeight: 700, color: dueReceived >= 0.005 ? "#2563eb" : "var(--be-text-muted)", whiteSpace: "nowrap" }}>
                           {dueReceived >= 0.005 ? `৳ ${fmt(dueReceived)}` : "—"}
+                          {Number(b.settlementDiscount || 0) >= 0.005 && (
+                            <div style={{ fontSize: "0.68rem", fontWeight: 700, color: "#b91c1c", marginTop: 1 }}>
+                              +৳ {fmt(b.settlementDiscount)} Disc.
+                            </div>
+                          )}
                         </td>
                         <td style={{ textAlign: "right", verticalAlign: "middle", whiteSpace: "nowrap" }}>
                           <div>
@@ -5231,6 +5410,19 @@ export default function BillEntryPage() {
 
               {/* Scrollable Body */}
               <div style={{ padding: "18px 24px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "16px" }}>
+                {b.status === "cancelled" && (
+                  <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", padding: "10px 14px", borderRadius: "8px", fontSize: "0.82rem", display: "flex", flexDirection: "column", gap: 2 }}>
+                    <div style={{ fontWeight: 800, letterSpacing: "0.02em" }}>
+                      SALE CANCELLED {b.cancelled_at ? `• ${b.cancelled_at}` : ""} {b.cancelled_by ? `by ${b.cancelled_by}` : ""}
+                    </div>
+                    <div style={{ fontSize: "0.78rem", color: "#b91c1c" }}>
+                      {b.cancel_reason ? `Reason: ${b.cancel_reason} • ` : ""}
+                      {b.cancel_refund_mode === "keep_advance"
+                        ? "Paid amount kept as Customer Advance."
+                        : "Excluded from Sales Total, Due, Cash Book & Stock."}
+                    </div>
+                  </div>
+                )}
                 {modalEditErr && (
                   <div style={{ background: "#fee2e2", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", fontSize: "0.84rem", fontWeight: 700 }}>
                     {modalEditErr}
@@ -5837,6 +6029,52 @@ export default function BillEntryPage() {
                         </svg>
                         Delete Bill
                       </button>
+
+                      {b.status === "cancelled" ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreCancelledBill(b)}
+                          className="be-btn-ghost"
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "6px",
+                            padding: "8px 14px",
+                            fontSize: "0.84rem",
+                            fontWeight: 700,
+                            borderRadius: "8px",
+                            background: "#ecfdf5",
+                            color: "#059669",
+                            border: "1px solid #a7f3d0",
+                            cursor: "pointer",
+                          }}
+                          title="Restore this cancelled sale back to active"
+                        >
+                          Restore Sale
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openCancelModal(b)}
+                          className="be-btn-ghost"
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "6px",
+                            padding: "8px 14px",
+                            fontSize: "0.84rem",
+                            fontWeight: 700,
+                            borderRadius: "8px",
+                            background: "#fff7ed",
+                            color: "#c2410c",
+                            border: "1px solid #fed7aa",
+                            cursor: "pointer",
+                          }}
+                          title="Mark this sale as Cancelled without deleting it"
+                        >
+                          Cancel Sale
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -7480,6 +7718,127 @@ export default function BillEntryPage() {
           >
             ×
           </button>
+        </div>
+      )}
+
+      {/* Cancel Sale Modal */}
+      {cancelModalBill && (
+        <div
+          onClick={() => !cancelBusy && setCancelModalBill(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 10050,
+            background: "rgba(15, 23, 42, 0.55)",
+            backdropFilter: "blur(2px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: 14,
+              width: "100%",
+              maxWidth: 440,
+              padding: "20px 22px",
+              boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <h3 style={{ margin: 0, fontSize: "1.02rem", fontWeight: 800, color: "#0f172a" }}>
+                Cancel Sale — Bill #{cancelModalBill.bill_no || cancelModalBill.id}
+              </h3>
+              <button
+                type="button"
+                disabled={cancelBusy}
+                onClick={() => setCancelModalBill(null)}
+                style={{ background: "transparent", border: "none", cursor: "pointer", color: "#94a3b8", padding: 4 }}
+              >
+                <XIcon size={18} />
+              </button>
+            </div>
+            <p style={{ margin: "0 0 14px", fontSize: "0.82rem", color: "#64748b", lineHeight: 1.45 }}>
+              This bill (৳ {fmt(cancelModalBill.total_bill || 0)}) will remain visible on the Sales page with a{" "}
+              <strong style={{ color: "#b91c1c" }}>CANCELLED</strong> status, and its items will be returned to Stock.
+            </p>
+
+            <form onSubmit={handleConfirmCancelBill}>
+              {Number(cancelModalBill.client_payment || 0) > 0 && (
+                <div style={{ marginBottom: 14, padding: "10px 12px", borderRadius: 8, background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                  <div style={{ fontSize: "0.78rem", fontWeight: 700, color: "#334155", marginBottom: 8 }}>
+                    Customer Paid ৳ {fmt(cancelModalBill.client_payment)} — How should this payment be handled?
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.8rem", color: "#1e293b", marginBottom: 6, cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="cancelRefundMode"
+                      value="refunded"
+                      checked={cancelRefundMode === "refunded"}
+                      onChange={() => setCancelRefundMode("refunded")}
+                    />
+                    <span>Money Refunded (Exclude from Cash Book &amp; Customer Balance)</span>
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.8rem", color: "#1e293b", cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name="cancelRefundMode"
+                      value="keep_advance"
+                      checked={cancelRefundMode === "keep_advance"}
+                      onChange={() => setCancelRefundMode("keep_advance")}
+                    />
+                    <span>Keep Paid Amount as Customer Advance (Cash stays in Cash Book)</span>
+                  </label>
+                </div>
+              )}
+
+              <div style={{ marginBottom: 16 }}>
+                <label style={{ display: "block", fontSize: "0.78rem", fontWeight: 700, color: "#475569", marginBottom: 5 }}>
+                  Cancel Reason (Optional)
+                </label>
+                <input
+                  type="text"
+                  className="be-input"
+                  style={{ width: "100%", height: 38, fontSize: "0.85rem" }}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="e.g. Customer cancelled order before delivery"
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={cancelBusy}
+                  onClick={() => setCancelModalBill(null)}
+                  className="be-btn-ghost"
+                  style={{ padding: "8px 14px", borderRadius: 8, fontSize: "0.82rem", fontWeight: 700 }}
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={cancelBusy}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: 8,
+                    fontSize: "0.82rem",
+                    fontWeight: 700,
+                    background: "#dc2626",
+                    color: "#ffffff",
+                    border: "none",
+                    cursor: cancelBusy ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {cancelBusy ? "Cancelling..." : "Confirm Cancel Sale"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </main>

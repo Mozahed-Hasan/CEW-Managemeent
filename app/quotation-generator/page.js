@@ -49,10 +49,50 @@ export default function Home() {
   const [pdfUploadLoading, setPdfUploadLoading] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
-  // Fill today's date + next serial on load (client only, avoids hydration mismatch)
+  // Saved quotations (stored as structured JSON in PostgreSQL)
+  const [activeTab, setActiveTab] = useState("create");
+  const [savedList, setSavedList] = useState([]);
+  const [loadingSaved, setLoadingSaved] = useState(false);
+  const [savedSearch, setSavedSearch] = useState("");
+  const [editingSavedId, setEditingSavedId] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState(null);
+  const [downloadingId, setDownloadingId] = useState(null);
+
+  async function loadSavedQuotations(nextNoDate = "") {
+    setLoadingSaved(true);
+    try {
+      const qs = nextNoDate ? `?nextNoDate=${encodeURIComponent(nextNoDate)}` : "";
+      const res = await fetch(`/api/quotations${qs}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data.ok) {
+        setSavedList(data.quotations || []);
+        return data.nextNo || "";
+      }
+    } catch (err) {
+      console.error("Failed to load saved quotations:", err);
+    } finally {
+      setLoadingSaved(false);
+    }
+    return null;
+  }
+
+  // Fill today's date + next serial on load (syncing with DB + localStorage)
   useEffect(() => {
     const d = today();
-    setQuote({ date: d, no: autoNo(d) });
+    const localNext = autoNo(d);
+    setQuote({ date: d, no: localNext });
+    loadSavedQuotations(d).then((dbNext) => {
+      if (!dbNext) return;
+      const mDb = /^CEW-(\d{8})-(\d+)$/.exec(dbNext);
+      const mLocal = /^CEW-(\d{8})-(\d+)$/.exec(localNext);
+      const dbSeq = mDb ? Number(mDb[2]) : 0;
+      const localSeq = mLocal ? Number(mLocal[2]) : 0;
+      if (dbSeq > localSeq) {
+        setQuote((prev) => (prev.date === d ? { ...prev, no: dbNext } : prev));
+      }
+    });
   }, []);
 
   const autoTotal = rows.reduce((s, r) => {
@@ -237,8 +277,21 @@ export default function Home() {
 
   const resetToNewQuotation = () => {
     setEditingLoadedPdfName(null);
+    setEditingSavedId(null);
+    setSaveNotice(null);
     const d = today();
-    setQuote({ date: d, no: autoNo(d) });
+    const nextFromDb = (() => {
+      const prefix = `CEW-${ymd(d)}-`;
+      let maxSeq = getSeq(ymd(d));
+      for (const q of savedList) {
+        const m = /^CEW-(\d{8})-(\d+)$/.exec(String(q.quote_no || "").trim());
+        if (m && `CEW-${m[1]}-` === prefix) {
+          maxSeq = Math.max(maxSeq, Number(m[2]));
+        }
+      }
+      return `${prefix}${maxSeq + 1}`;
+    })();
+    setQuote({ date: d, no: nextFromDb });
     setNoEdited(false);
     setClient({ name: "", company: "", phone: "", email: "", address: "", customText: "" });
     setColumns(["SL No.", "Product Description", "Qty", "Unit", "Rate", "Sub-Total"]);
@@ -248,20 +301,139 @@ export default function Home() {
     setRegards(REGARDS_PRESETS[1].text);
   };
 
+  const saveQuotationToDb = async (silent = false) => {
+    if (!quote?.no || !quote?.date) {
+      if (!silent) alert("Quotation No and Date are required.");
+      return null;
+    }
+    setSaving(true);
+    try {
+      const payload = { quote, client, columns, rows, total, nbs, regards };
+      const url = editingSavedId ? `/api/quotations/${editingSavedId}` : "/api/quotations";
+      const method = editingSavedId ? "PUT" : "POST";
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        if (!silent) alert(data.error || "Failed to save quotation.");
+        return null;
+      }
+      const saved = data.quotation;
+      setSavedList((prev) => {
+        const filtered = prev.filter((item) => item.id !== saved.id);
+        return [saved, ...filtered];
+      });
+      if (editingSavedId) {
+        setSaveNotice(`Updated quotation ${saved.quote_no} in database.`);
+      } else {
+        setEditingSavedId(saved.id);
+        setSaveNotice(`Saved quotation ${saved.quote_no} to database.`);
+      }
+      return saved;
+    } catch (err) {
+      console.error("Save quotation error:", err);
+      if (!silent) alert("Network error while saving quotation.");
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLoadSavedForEdit = (q) => {
+    const p = q?.payload || {};
+    if (p.quote) {
+      setQuote(p.quote);
+      setNoEdited(true);
+    } else {
+      setQuote({ no: q.quote_no || "", date: q.quote_date || today() });
+      setNoEdited(true);
+    }
+    if (p.client) setClient(p.client);
+    if (Array.isArray(p.columns) && p.columns.length > 0) setColumns(p.columns);
+    if (Array.isArray(p.rows) && p.rows.length > 0) setRows(p.rows);
+    setTotalInput(p.total !== undefined && p.total !== null ? p.total : null);
+    if (Array.isArray(p.nbs)) setNbs(p.nbs);
+    if (p.regards !== undefined) setRegards(p.regards);
+    setEditingSavedId(q.id);
+    setEditingLoadedPdfName(null);
+    setSaveNotice(null);
+    setActiveTab("create");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleDownloadSavedPdf = async (q) => {
+    setDownloadingId(q.id);
+    try {
+      const p = q?.payload || {};
+      await generatePdf({
+        quote: p.quote || { no: q.quote_no, date: q.quote_date },
+        client: p.client || { name: q.customer_name, company: q.company, phone: q.phone },
+        columns: p.columns || ["SL No.", "Product Description", "Qty", "Unit", "Rate", "Sub-Total"],
+        rows: p.rows || [["1", "", "", "", "", ""]],
+        total: p.total ?? q.total_amount ?? "",
+        nbs: p.nbs || [],
+        regards: p.regards || REGARDS_PRESETS[1].text,
+      });
+    } catch (err) {
+      console.error("Failed to generate PDF from saved quotation:", err);
+      alert("Failed to generate PDF.");
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDeleteSaved = async (q) => {
+    if (!confirm(`Delete quotation ${q.quote_no}?`)) return;
+    try {
+      const res = await fetch(`/api/quotations/${q.id}`, { method: "DELETE" });
+      if (res.ok) {
+        setSavedList((prev) => prev.filter((item) => item.id !== q.id));
+        if (editingSavedId === q.id) {
+          setEditingSavedId(null);
+        }
+      } else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || "Failed to delete quotation.");
+      }
+    } catch (err) {
+      console.error("Delete quotation error:", err);
+      alert("Network error while deleting quotation.");
+    }
+  };
+
+  const filteredSavedList = savedList.filter((q) => {
+    const s = savedSearch.trim().toLowerCase();
+    if (!s) return true;
+    return (
+      (q.quote_no || "").toLowerCase().includes(s) ||
+      (q.customer_name || "").toLowerCase().includes(s) ||
+      (q.company || "").toLowerCase().includes(s) ||
+      (q.phone || "").toLowerCase().includes(s) ||
+      (q.quote_date || "").toLowerCase().includes(s)
+    );
+  });
+
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
       await generatePdf({ quote, client, columns, rows, total, nbs, regards });
+      // Auto-save/update quotation data in database
+      const wasEditingSaved = Boolean(editingSavedId);
+      await saveQuotationToDb(true);
       // If the number used is in CEW-YYYYMMDD-N format, advance the serial past N
       const m = /^CEW-(\d{8})-(\d+)$/.exec(String(quote.no).trim());
       if (m) {
         const map = readSeq();
         map[m[1]] = Math.max(map[m[1]] || 0, Number(m[2]));
         localStorage.setItem(SEQ_KEY, JSON.stringify(map));
-        // If not editing an existing loaded PDF, auto-advance serial
-        if (!editingLoadedPdfName && m[1] === ymd(quote.date || "") && !noEdited) {
+        // If not editing an existing quotation, auto-advance serial
+        if (!editingLoadedPdfName && !wasEditingSaved && m[1] === ymd(quote.date || "") && !noEdited) {
           setNoEdited(false);
+          setEditingSavedId(null);
           setQuote({ date: quote.date, no: autoNo(quote.date) });
         }
       }
@@ -350,8 +522,162 @@ export default function Home() {
         </div>
       </header>
 
+      {/* Tab Switcher: Create Quotation vs Saved Quotations */}
+      <div className="mb-4 sm:mb-6 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-2 shadow-sm ring-1 ring-slate-200">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("create")}
+            className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition ${
+              activeTab === "create"
+                ? "bg-brand-600 text-white shadow-xs"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            {editingSavedId ? "Edit Quotation" : "Create Quotation"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("saved")}
+            className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+              activeTab === "saved"
+                ? "bg-brand-600 text-white shadow-xs"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <span>Saved Quotations</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                activeTab === "saved" ? "bg-white/20 text-white" : "bg-slate-200 text-slate-700"
+              }`}
+            >
+              {savedList.length}
+            </span>
+          </button>
+        </div>
+
+        {(editingSavedId || editingLoadedPdfName) && activeTab === "create" && (
+          <button
+            type="button"
+            onClick={resetToNewQuotation}
+            className="btn btn-ghost text-xs font-semibold text-rose-600 hover:text-rose-700 bg-rose-50/70 hover:bg-rose-100 border border-rose-200 px-3 py-1.5 rounded-lg transition inline-flex items-center gap-1.5"
+          >
+            <XIcon size={12} /> New Blank Quotation
+          </button>
+        )}
+      </div>
+
+      {saveNotice && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs sm:text-sm text-emerald-800 shadow-xs">
+          <div className="flex items-center gap-2 font-semibold">
+            <CheckIcon size={15} />
+            <span>{saveNotice}</span>
+          </div>
+          <button type="button" onClick={() => setSaveNotice(null)} className="text-emerald-600 hover:text-emerald-800">
+            <XIcon size={14} />
+          </button>
+        </div>
+      )}
+
+      {activeTab === "saved" ? (
+        <section className="card">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-slate-800">Saved Quotations</h2>
+              <p className="text-xs text-slate-500">
+                Stored as structured data in the database. PDFs are generated on-the-fly when you click Download.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <input
+                type="text"
+                className="input text-xs sm:text-sm sm:w-64"
+                placeholder="Search Quote #, Customer, Company, Mobile..."
+                value={savedSearch}
+                onChange={(e) => setSavedSearch(e.target.value)}
+              />
+              <button
+                type="button"
+                onClick={() => loadSavedQuotations()}
+                disabled={loadingSaved}
+                className="btn btn-ghost text-xs sm:text-sm whitespace-nowrap"
+              >
+                {loadingSaved ? "Loading..." : "Refresh"}
+              </button>
+            </div>
+          </div>
+
+          {loadingSaved && savedList.length === 0 ? (
+            <div className="py-12 text-center text-sm text-slate-500">Loading saved quotations...</div>
+          ) : filteredSavedList.length === 0 ? (
+            <div className="py-12 text-center text-sm text-slate-500">
+              {savedSearch ? "No matching quotations found." : "No saved quotations yet. Create or download one to save it automatically."}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="py-2.5 px-3 font-semibold">SL</th>
+                    <th className="py-2.5 px-3 font-semibold">Quote No</th>
+                    <th className="py-2.5 px-3 font-semibold">Date</th>
+                    <th className="py-2.5 px-3 font-semibold">Customer / Company</th>
+                    <th className="py-2.5 px-3 font-semibold">Mobile</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Total (Tk)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredSavedList.map((q, idx) => (
+                    <tr key={q.id} className="hover:bg-slate-50/80 transition">
+                      <td className="py-2.5 px-3 text-slate-500">{idx + 1}</td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-brand-700 whitespace-nowrap">{q.quote_no}</td>
+                      <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">{q.quote_date}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-semibold text-slate-800">{q.customer_name || "—"}</div>
+                        {q.company ? <div className="text-[11px] text-slate-500">{q.company}</div> : null}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">{q.phone || "—"}</td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-slate-800 whitespace-nowrap">
+                        {Number(q.total_amount || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadSavedPdf(q)}
+                            disabled={downloadingId === q.id}
+                            className="rounded-lg bg-brand-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-60 transition"
+                          >
+                            {downloadingId === q.id ? "Generating..." : "Download PDF"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleLoadSavedForEdit(q)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSaved(q)}
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-100 transition"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
       {/* Editing Loaded Quotation Notice Banner */}
-      {editingLoadedPdfName && (
+      {(editingLoadedPdfName || editingSavedId) && (
         <div className="mb-4 sm:mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-brand-50 border border-brand-200 p-3 sm:p-4 text-sm text-brand-800 shadow-sm animate-fadeIn">
           <div className="flex items-center gap-2.5">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-600 text-sm font-bold text-white shadow-xs">
@@ -359,10 +685,13 @@ export default function Home() {
             </span>
             <div>
               <p className="font-semibold text-brand-800 leading-tight">
-                Editing Loaded Quotation: <span className="font-mono bg-brand-100/90 text-brand-800 px-2 py-0.5 rounded text-xs sm:text-sm">{editingLoadedPdfName}</span>
+                {editingSavedId ? "Editing Saved Quotation:" : "Editing Loaded Quotation:"}{" "}
+                <span className="font-mono bg-brand-100/90 text-brand-800 px-2 py-0.5 rounded text-xs sm:text-sm">
+                  {editingSavedId ? quote.no : editingLoadedPdfName}
+                </span>
               </p>
               <p className="text-xs text-brand-700 mt-0.5">
-                কোটেশনের সমস্ত ডাটা ফর্মে লোড হয়েছে। প্রয়োজনীয় পরিবর্তন করে নিচে "Download PDF" বাটনে ক্লিক করুন।
+                কোটেশনের সমস্ত ডাটা ফর্মে লোড হয়েছে। প্রয়োজনীয় পরিবর্তন করে নিচে &quot;Save Quotation&quot; বা &quot;Download PDF&quot; বাটনে ক্লিক করুন।
               </p>
             </div>
           </div>
@@ -952,30 +1281,42 @@ export default function Home() {
           <textarea id="regards" rows={4} className="input" value={regards} onChange={(e) => setRegards(e.target.value)} />
         </section>
 
-        <button
-          type="submit"
-          id="download"
-          disabled={busy}
-          className="btn btn-primary w-full py-3.5 text-base shadow-lg disabled:opacity-60"
-        >
-          {busy ? (
-            <span className="flex items-center gap-2">
-              <svg className="h-5 w-5 animate-spin" viewBox="0 0 24 24" fill="none">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-              </svg>
-              <span>Generating PDF…</span>
-            </span>
-          ) : (
-            <span className="flex items-center gap-2">
-              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
-              <span>Download PDF</span>
-            </span>
-          )}
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => saveQuotationToDb(false)}
+            disabled={saving || busy}
+            className="btn btn-ghost w-full py-3.5 text-base border border-brand-300 bg-white text-brand-700 hover:bg-brand-50 shadow-sm disabled:opacity-60"
+          >
+            {saving ? "Saving..." : editingSavedId ? "Update Saved Quotation" : "Save Quotation"}
+          </button>
+          <button
+            type="submit"
+            id="download"
+            disabled={busy || saving}
+            className="btn btn-primary w-full py-3.5 text-base shadow-lg disabled:opacity-60"
+          >
+            {busy ? (
+              <span className="flex items-center gap-2">
+                <svg className="h-5 w-5 animate-spin" viewBox="0 0 24 24" fill="none">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                </svg>
+                <span>Generating PDF…</span>
+              </span>
+            ) : (
+              <span className="flex items-center gap-2">
+                <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                <span>Download PDF &amp; Save</span>
+              </span>
+            )}
+          </button>
+        </div>
       </form>
+        </>
+      )}
     </div>
   );
 }

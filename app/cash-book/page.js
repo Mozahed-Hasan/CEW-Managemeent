@@ -4,7 +4,7 @@ import Link from "next/link";
 import TopPageNav from "@/lib/TopPageNav";
 import * as XLSX from "xlsx-js-style";
 import { exportReportToPdf } from "@/lib/pdfExport";
-import { batchTranslateTable, toBengaliDigits } from "@/lib/translator";
+import { batchTranslateTable, toBengaliDigits, translatePeriodLabel } from "@/lib/translator";
 import {
   HomeIcon,
   DownloadIcon,
@@ -602,73 +602,79 @@ export default function CashBookPage() {
       setTranslating(true);
       const isBn = lang === "bn";
       const numFn = isBn ? toBengaliDigits : (v) => v;
+      const periodLabel = isBn ? translatePeriodLabel(filterInfo.label) : filterInfo.label;
 
       const summaryHeaders = isBn
-        ? ["বিবরণ", "হিসাব / ফলাফল"]
-        : ["Metric / Description", "Amount / Value"];
+        ? ["বিবরণ", "হিসাব / পরিমাণ"]
+        : ["Summary", "Amount"];
 
       const summaryRows = [
-        [isBn ? "সময়কাল" : "Filter Period", filterInfo.label],
-        [isBn ? "ওপেনিং ক্যাশ ব্যালেন্স (Opening Balance)" : "Opening Cash Balance", `Tk ${numFn(formatNum(kpiTotals.openingBalance, 0))}`],
-        [isBn ? "মোট ক্যাশ আদায় (Sales, Advances & Dues)" : "Total Cash Inflow", `Tk ${numFn(formatNum(kpiTotals.totalInflow, 0))}`],
-        [isBn ? "মোট ক্যাশ খরচ (Cash Expenses)" : "Total Cash Outflow", `Tk ${numFn(formatNum(kpiTotals.totalOutflow, 0))}`],
-        [isBn ? "ক্যাশ ড্রয়ার ব্যালেন্স (Closing Cash in Hand)" : "Closing Cash in Hand (Drawer)", `Tk ${numFn(formatNum(kpiTotals.closingCashInHand, 0))}`],
-        [isBn ? "মোট লেনদেনের সংখ্যা" : "Total Cash Transactions", numFn(String(kpiTotals.inflowCount + kpiTotals.outflowCount))],
+        [isBn ? "সময়কাল" : "Period", periodLabel],
+        [isBn ? "ওপেনিং ক্যাশ ব্যালেন্স" : "Opening Cash Balance", `Tk ${numFn(formatNum(kpiTotals.openingBalance, 0))}`],
+        [isBn ? "মোট ক্যাশ জমা" : "Total Cash Inflow", `Tk ${numFn(formatNum(kpiTotals.totalInflow, 0))}`],
+        [isBn ? "মোট ক্যাশ খরচ" : "Total Cash Outflow", `Tk ${numFn(formatNum(kpiTotals.totalOutflow, 0))}`],
+        [isBn ? "বর্তমান ক্যাশ ব্যালেন্স (ড্রয়ার)" : "Closing Cash in Hand", `Tk ${numFn(formatNum(kpiTotals.closingCashInHand, 0))}`],
       ];
 
       const inHeaders = isBn
-        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমার নাম", "মোবাইল", "ধরণ", "বিবরণ", "টাকা (Tk)", "এন্ট্রি"]
-        : ["SL", "Date", "Bill #", "Customer", "Mobile", "Type", "Description", "Cash In (Tk)", "Entry"];
+        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমারের নাম", "মোবাইল", "টাকা (Tk)"]
+        : ["SL", "Date", "Bill #", "Customer Name", "Mobile", "Amount (Tk)"];
 
-      const inRows = displayedInflow.map((r, idx) => [
+      let inRows = displayedInflow.map((r, idx) => [
         numFn(String(idx + 1)),
-        r.date,
-        r.billNo,
-        r.party,
-        r.phone,
-        r.transType,
-        r.description,
+        numFn(r.date || "—"),
+        r.billNo || "—",
+        r.party || "—",
+        numFn(r.phone || "—"),
         numFn(formatNum(r.amount, 0)),
-        r.entryBy,
       ]);
 
+      if (isBn && inRows.length > 0) {
+        inRows = await batchTranslateTable(inRows);
+      }
+
+      const displayedInTotal = displayedInflow.reduce((s, r) => s + Number(r.amount || 0), 0);
       const inFoot = [
         [
           "",
           "",
           "",
           "",
-          "",
-          "",
           isBn ? "মোট জমা:" : "TOTAL INFLOW:",
-          numFn(formatNum(kpiTotals.totalInflow, 0)),
-          "",
+          numFn(formatNum(displayedInTotal, 0)),
         ],
       ];
 
       const outHeaders = isBn
-        ? ["ক্রম", "তারিখ", "খাত / ক্যাটাগরি", "কাকে দেওয়া হলো", "খরচের নোট", "টাকা (Tk)", "এন্ট্রি"]
-        : ["SL", "Date", "Category", "Paid To", "Note / Purpose", "Cash Out (Tk)", "Entry"];
+        ? ["ক্রম", "তারিখ", "খরচের খাত", "বিবরণ / কাকে দেওয়া হয়েছে", "টাকা (Tk)"]
+        : ["SL", "Date", "Category", "Paid To / Note", "Amount (Tk)"];
 
-      const outRows = displayedOutflow.map((r, idx) => [
-        numFn(String(idx + 1)),
-        r.date,
-        r.category,
-        r.party,
-        r.note,
-        numFn(formatNum(r.amount, 0)),
-        r.entryBy,
-      ]);
+      let outRows = displayedOutflow.map((r, idx) => {
+        const partyNote =
+          r.party && r.note && r.note !== r.party
+            ? `${r.party} - ${r.note}`
+            : (r.party || r.note || "—");
+        return [
+          numFn(String(idx + 1)),
+          numFn(r.date || "—"),
+          r.category || "—",
+          partyNote,
+          numFn(formatNum(r.amount, 0)),
+        ];
+      });
 
+      if (isBn && outRows.length > 0) {
+        outRows = await batchTranslateTable(outRows);
+      }
+
+      const displayedOutTotal = displayedOutflow.reduce((s, r) => s + Number(r.amount || 0), 0);
       const outFoot = [
         [
           "",
           "",
           "",
-          "",
           isBn ? "মোট খরচ:" : "TOTAL OUTFLOW:",
-          numFn(formatNum(kpiTotals.totalOutflow, 0)),
-          "",
+          numFn(formatNum(displayedOutTotal, 0)),
         ],
       ];
 
@@ -677,32 +683,36 @@ export default function CashBookPage() {
       await exportReportToPdf({
         filename: `Cash_Book_${safePeriod}_${lang}.pdf`,
         title: isBn ? "ক্যাশ বুক ও ক্যাশ ফ্লো বিবরণী" : "CASH BOOK & CASH FLOW STATEMENT",
-        subtitle: `${filterInfo.label}   |   Closing Cash: Tk ${formatNum(kpiTotals.closingCashInHand, 0)}`,
+        subtitle: isBn
+          ? `${periodLabel}   |   বর্তমান ক্যাশ: Tk ${numFn(formatNum(kpiTotals.closingCashInHand, 0))}`
+          : `${periodLabel}   |   Closing Cash: Tk ${formatNum(kpiTotals.closingCashInHand, 0)}`,
         sheets: [
           {
-            sheetTitle: isBn ? "সারসংক্ষেপ ও ক্যাশ ব্যালেন্স" : "Summary & Net Cash Position",
+            sheetTitle: isBn ? "সংক্ষিপ্ত বিবরণ" : "Summary",
             headers: summaryHeaders,
             rows: summaryRows,
             summaryRows: [],
             rightAlignCols: [1],
           },
           {
-            sheetTitle: isBn ? "ক্যাশ জমা (Sales, Advances & Dues)" : "Cash Inflow (Sales, Advances & Due Received)",
+            sheetTitle: isBn ? "ক্যাশ জমা" : "Cash Inflow",
             headers: inHeaders,
             rows: inRows,
             summaryRows: inFoot,
-            rightAlignCols: [7],
+            rightAlignCols: [5],
           },
           {
-            sheetTitle: isBn ? "ক্যাশ খরচ (Expenses & Payouts)" : "Cash Outflow (Expenses & Payouts)",
+            sheetTitle: isBn ? "ক্যাশ খরচ" : "Cash Outflow",
             headers: outHeaders,
             rows: outRows,
             summaryRows: outFoot,
-            rightAlignCols: [5],
+            rightAlignCols: [4],
+            startOnNewPage: true,
           },
         ],
         lang,
         orientation: "landscape",
+        monochrome: true,
       });
     } catch (err) {
       console.error(err);
@@ -787,8 +797,8 @@ export default function CashBookPage() {
             <button
               type="button"
               className="cb-export-btn excel"
-              onClick={() => setLangModal({ isOpen: true, format: "xlsx" })}
-              disabled={loading}
+              onClick={() => handleExportExcel("en")}
+              disabled={loading || translating}
               title="Download Excel Report with Summary & Details"
             >
               <DownloadIcon size={14} />
@@ -1486,7 +1496,7 @@ export default function CashBookPage() {
                 className="st-action-btn secondary"
                 style={{ height: 44, fontSize: "0.86rem", fontWeight: 700 }}
                 disabled={translating}
-                onClick={() => (langModal.format === "xlsx" ? handleExportExcel("en") : handleExportPdf("en"))}
+                onClick={() => handleExportPdf("en")}
               >
                 English Version
               </button>
@@ -1495,9 +1505,9 @@ export default function CashBookPage() {
                 className="st-action-btn primary"
                 style={{ height: 44, fontSize: "0.86rem", fontWeight: 700 }}
                 disabled={translating}
-                onClick={() => (langModal.format === "xlsx" ? handleExportExcel("bn") : handleExportPdf("bn"))}
+                onClick={() => handleExportPdf("bn")}
               >
-                বাংলা সংস্করণ (Bangla)
+                Bangla Version
               </button>
             </div>
 

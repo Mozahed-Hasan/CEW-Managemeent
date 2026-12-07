@@ -36,10 +36,16 @@ export async function GET(req) {
              note,
              COALESCE(created_by, 'Admin') AS entry_by,
              to_char(created_at, 'YYYY-MM-DD HH24:MI') AS created_at,
-             COALESCE(is_opening_balance, false) AS is_opening_balance
+             COALESCE(is_opening_balance, false) AS is_opening_balance,
+             COALESCE(status, 'active') AS status,
+             COALESCE(cancel_refund_mode, 'refunded') AS cancel_refund_mode
       FROM customer_bills
       WHERE COALESCE(is_deleted, false) = false
         AND client_payment > 0
+        AND (
+          COALESCE(status, 'active') != 'cancelled'
+          OR COALESCE(cancel_refund_mode, 'refunded') = 'keep_advance'
+        )
       ORDER BY bill_date DESC, id DESC
     `;
 
@@ -101,7 +107,9 @@ export async function GET(req) {
       const dueAdv = Number(b.due_advance || 0);
 
       let transType = "Sales Cash";
-      if (b.is_opening_balance) {
+      if (b.status === "cancelled" && b.cancel_refund_mode === "keep_advance") {
+        transType = "Advance (Cancelled Sale)";
+      } else if (b.is_opening_balance) {
         transType = "Opening Balance";
       } else if (totalBill === 0 && payment > 0) {
         transType = "Due Collection / Payment";
