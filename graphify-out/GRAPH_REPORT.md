@@ -1,22 +1,22 @@
-# Graph Report - CEW  (2026-11-14)
+# Graph Report - CEW  (2026-12-21)
 
 ## Corpus Check
-- 91 files · ~131,031 words
+- 107 files · ~162,170 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 14 file(s) not represented in the graph (top: .css 9, .ttf 3, (none) 1)
+- Unclassified: 18 file(s) not represented in the graph (top: .css 12, .ttf 3, (none) 2)
 
 ## Summary
-- 786 nodes · 1968 edges · 37 communities (28 shown, 9 thin omitted)
+- 893 nodes · 2313 edges · 54 communities (43 shown, 11 thin omitted)
 - Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 13 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `d429b45f`
+- Built from commit: `10902a75`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- db.js
+- getSql
 - ExpensesPage
 - icons.js
 - next
@@ -26,9 +26,9 @@
 - package.json
 - quotation-generator/page.js
 - app_bill_entry_entry
-- StaffAttendancePage
+- StaffAttendanceV2Page
 - design-md.md
-- pdfExport.js
+- db.js
 - Design System: Alpine Peak
 - Generate screens
 - Turn code into a Stitch project
@@ -48,87 +48,103 @@
 - compilerOptions
 - next.config.mjs
 - vercel.json
+- work-orders/page.js
+- next
+- cash-book/page.js
+- expenses/route.js
+- entries/route.js
+- WorkOrdersPage
+- XIcon
+- pdfExport.js
+- bill-entry/recycle-bin/route.js
+- bill-entry/route.js
+- The 7 Specialized Perspectives
+- stock/route.js
+- AI Worker Orchestration (Architect + Workers Pattern)
+- AI Worker Orchestration Skill
+- cloak/route.js
+- cash-book/layout.js
 
 ## God Nodes (most connected - your core abstractions)
-1. `ExpensesPage()` - 68 edges
-2. `getSql()` - 60 edges
-3. `initPg()` - 59 edges
-4. `AllEntriesAuditPage()` - 53 edges
-5. `BillEntryPage()` - 53 edges
-6. `Home()` - 52 edges
-7. `next` - 36 edges
-8. `StaffAttendancePage()` - 34 edges
-9. `WorkOrdersPage()` - 34 edges
-10. `IconBase()` - 33 edges
+1. `getSql()` - 79 edges
+2. `initPg()` - 71 edges
+3. `ExpensesPage()` - 71 edges
+4. `BillEntryPage()` - 56 edges
+5. `AllEntriesAuditPage()` - 53 edges
+6. `Home()` - 53 edges
+7. `StaffAttendanceV2Page()` - 51 edges
+8. `isStealthCloaked()` - 48 edges
+9. `next` - 43 edges
+10. `getAuthUser()` - 37 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `GET()` --calls--> `getAuthUser()`  [EXTRACTED]
   app/api/auth/me/route.js → lib/serverAuth.js
-- `downloadPdf()` --calls--> `generateBillPdf()`  [EXTRACTED]
-  app/bill-calculator/page.js → lib/billPdf.js
-- `AllEntriesAuditPage()` --calls--> `ExportLangModal()`  [EXTRACTED]
-  app/all-entries/page.js → lib/ExportLangModal.js
-- `AllEntriesAuditPage()` --calls--> `CheckIcon()`  [EXTRACTED]
-  app/all-entries/page.js → lib/icons.js
-- `AllEntriesAuditPage()` --calls--> `ClockIcon()`  [EXTRACTED]
-  app/all-entries/page.js → lib/icons.js
+- `CashBookPage()` --calls--> `DownloadIcon()`  [EXTRACTED]
+  app/cash-book/page.js → lib/icons.js
+- `CashBookPage()` --calls--> `HomeIcon()`  [EXTRACTED]
+  app/cash-book/page.js → lib/icons.js
+- `CashBookPage()` --calls--> `SearchIcon()`  [EXTRACTED]
+  app/cash-book/page.js → lib/icons.js
+- `CashBookPage()` --calls--> `XIcon()`  [EXTRACTED]
+  app/cash-book/page.js → lib/icons.js
 
 ## Import Cycles
 - None detected.
 
-## Communities (37 total, 9 thin omitted)
+## Communities (54 total, 11 thin omitted)
 
-### Community 0 - "db.js"
-Cohesion: 0.05
-Nodes (112): dynamic, GET(), POST(), requireAdmin(), DELETE(), DELETE(), GET(), POST() (+104 more)
+### Community 0 - "getSql"
+Cohesion: 0.16
+Nodes (31): DELETE(), GET(), POST(), DELETE(), GET(), POST(), createUser(), createWorkOrder() (+23 more)
 
 ### Community 1 - "ExpensesPage"
-Cohesion: 0.07
-Nodes (74): executeExportPdf(), executeDownloadAllSuppliersPdf(), executeTopSheetPdf(), executeExportCustomerDetailedExcel(), executeExportExcel(), ymd(), addDays(), CAT_COLORS (+66 more)
+Cohesion: 0.06
+Nodes (82): executeExportPdf(), executeDownloadAllSuppliersPdf(), executeTopSheetPdf(), executeExportCustomerDetailedExcel(), executeExportExcel(), ymd(), handleExportPdf(), addDays() (+74 more)
 
 ### Community 2 - "icons.js"
-Cohesion: 0.06
-Nodes (61): AdminPanelPage(), handleCreateUser(), handleDeleteUser(), handleSaveEdit(), handleToggleActive(), loadCloak(), loadData(), BN_DIGITS (+53 more)
+Cohesion: 0.19
+Nodes (19): ArrowRightIcon(), BarChartIcon(), BuildingIcon(), ClockIcon(), CrownIcon(), FileTextIcon(), FolderIcon(), IconBase() (+11 more)
 
 ### Community 3 - "next"
-Cohesion: 0.07
-Nodes (53): DELETE(), dynamic, forbidden(), GET(), PATCH(), POST(), requireAdmin(), dynamic (+45 more)
+Cohesion: 0.09
+Nodes (44): DELETE(), dynamic, forbidden(), GET(), PATCH(), POST(), requireAdmin(), DELETE() (+36 more)
 
 ### Community 4 - "AllEntriesAuditPage"
 Cohesion: 0.06
-Nodes (39): AllEntriesAuditPage(), addCustomStaff(), handleAddCustomStaffToExpenseModal(), handleBulkApprove(), handleBulkDelete(), handleDelete(), handleDeleteFromCustomerModal(), handleDeleteFromExpenseModal() (+31 more)
+Nodes (40): AllEntriesAuditPage(), addCustomStaff(), handleAddCustomStaffToExpenseModal(), handleBulkApprove(), handleBulkDelete(), handleDelete(), handleDeleteFromCustomerModal(), handleDeleteFromExpenseModal() (+32 more)
 
 ### Community 5 - "BillEntryPage"
 Cohesion: 0.09
-Nodes (39): MobileInvoicesList(), addDays(), BillEntryPage(), askConfirm(), handleCreateWorkOrderFromBill(), handleDelete(), handleDeleteCustomer(), handleEmptyRecycleBin() (+31 more)
+Nodes (41): MobileInvoicesList(), addDays(), BillEntryPage(), askConfirm(), handleConfirmCancelBill(), handleCreateWorkOrderFromBill(), handleDelete(), handleDeleteCustomer() (+33 more)
 
 ### Community 6 - "Home"
 Cohesion: 0.07
-Nodes (30): BuildingIcon(), CheckIcon(), CrossIcon(), DownloadIcon(), EditIcon(), emptyForm(), emptyItem(), FileTextIcon() (+22 more)
+Nodes (33): BuildingIcon(), CheckIcon(), CrossIcon(), detectUnitByName(), DownloadIcon(), EditIcon(), emptyForm(), emptyItem() (+25 more)
 
 ### Community 7 - "package.json"
-Cohesion: 0.07
-Nodes (39): dynamic, fmtNum(), generateAllDealersWorkbookBuffer(), GET(), today(), dependencies, jspdf@^2.5.2, jspdf-autotable@^3.8.4 (+31 more)
+Cohesion: 0.06
+Nodes (37): buildExcelBackupBuffer(), dynamic, GET(), serializeCell(), todayStr(), metadata, RootLayout(), NavigationProgress() (+29 more)
 
 ### Community 8 - "quotation-generator/page.js"
-Cohesion: 0.12
-Nodes (26): autoNo(), getSeq(), Home(), readSeq(), REGARDS_PRESETS, today(), ymd(), fmtMoney() (+18 more)
+Cohesion: 0.11
+Nodes (29): downloadPdf(), autoNo(), getSeq(), Home(), readSeq(), REGARDS_PRESETS, today(), ymd() (+21 more)
 
 ### Community 9 - "app_bill_entry_entry"
 Cohesion: 0.07
 Nodes (13): metadata, metadata, metadata, metadata, ADMIN_CARD, Icon(), PAGES, RootDashboardPage() (+5 more)
 
-### Community 10 - "StaffAttendancePage"
-Cohesion: 0.14
-Nodes (21): formatNum(), formatSlipAccounting(), getDaysInMonth(), parseAnyNumber(), shiftMonth(), StaffAttendancePage(), addCustomStaffToList(), applyAttendanceGridStyling() (+13 more)
+### Community 10 - "StaffAttendanceV2Page"
+Cohesion: 0.09
+Nodes (28): BN_DIGITS, CalendarIcon(), DEFAULT_STAFF, formatNum(), getDaysInMonth(), getInitials(), getLocalTodayStr(), MonitorIcon() (+20 more)
 
 ### Community 11 - "design-md.md"
 Cohesion: 0.15
 Nodes (10): Component archetypes to inspect, Component library overrides, File discovery order, React, Next.js, and Tailwind extraction patterns, Component library overrides, File discovery order, Svelte and SvelteKit extraction patterns, Component library overrides (+2 more)
 
-### Community 12 - "pdfExport.js"
-Cohesion: 0.21
-Nodes (12): CHAR_MAP, CONJUNCT_KEYS, CONJUNCTS, hasBangla(), POST_KAR, PRE_KAR, splitBanglaRuns(), unicodeToBijoy() (+4 more)
+### Community 12 - "db.js"
+Cohesion: 0.16
+Nodes (21): PATCH(), POST(), DELETE(), PUT(), POST(), cancelCustomerBill(), createExpensesBulk(), deleteCustomerBill() (+13 more)
 
 ### Community 13 - "Design System: Alpine Peak"
 Cohesion: 0.18
@@ -190,23 +206,83 @@ Nodes (3): File discovery order, Plain CSS, Sass, and Less extraction patterns, 
 Cohesion: 0.67
 Nodes (3): Operational rules, Route by intent, Stitch
 
+### Community 37 - "work-orders/page.js"
+Cohesion: 0.17
+Nodes (18): StockInventoryPage(), handleDeleteAdjustment(), handleSaveAdjustment(), loadData(), fmt(), PRIORITY_OPTIONS, STATUS_OPTIONS, BoxIcon() (+10 more)
+
+### Community 38 - "next"
+Cohesion: 0.27
+Nodes (16): DELETE(), DELETE(), GET(), POST(), DELETE(), PUT(), GET(), POST() (+8 more)
+
+### Community 39 - "cash-book/page.js"
+Cohesion: 0.17
+Nodes (11): CashBookPage(), handleExportExcel(), formatNum(), getEndOfWeek(), getStartOfWeek(), getTodayStr(), ChevronLeftIcon(), ChevronRightIcon() (+3 more)
+
+### Community 40 - "expenses/route.js"
+Cohesion: 0.19
+Nodes (14): DELETE(), GET(), POST(), DELETE(), GET(), POST(), PUT(), createExpense() (+6 more)
+
+### Community 41 - "entries/route.js"
+Cohesion: 0.19
+Nodes (13): DELETE(), dynamic, GET(), POST(), DELETE(), dynamic, GET(), POST() (+5 more)
+
+### Community 42 - "WorkOrdersPage"
+Cohesion: 0.19
+Nodes (10): todayStr(), WorkOrdersPage(), exportToExcel(), handleDelete(), handleQuickStatusChange(), handleSaveOrder(), loadWorkOrders(), openCreateModal() (+2 more)
+
+### Community 43 - "XIcon"
+Cohesion: 0.17
+Nodes (10): AdminPanelPage(), handleCreateUser(), handleDeleteUser(), handleSaveEdit(), handleToggleActive(), loadCloak(), loadData(), CheckIcon() (+2 more)
+
+### Community 44 - "pdfExport.js"
+Cohesion: 0.21
+Nodes (13): CHAR_MAP, CONJUNCT_KEYS, CONJUNCTS, hasBangla(), POST_KAR, PRE_KAR, splitBanglaRuns(), unicodeToBijoy() (+5 more)
+
+### Community 45 - "bill-entry/recycle-bin/route.js"
+Cohesion: 0.18
+Nodes (18): dynamic, GET(), getAuth(), POST(), DELETE(), POST(), emptyAllRecycleBin(), emptyRecycleBin() (+10 more)
+
+### Community 46 - "bill-entry/route.js"
+Cohesion: 0.26
+Nodes (12): GET(), GET(), POST(), PUT(), parseNonNegativeMoney(), round2(), validateAndComputeBillTotals(), createCustomerBill() (+4 more)
+
+### Community 47 - "The 7 Specialized Perspectives"
+Cohesion: 0.18
+Nodes (10): 1. 👷 Staff Perspective (Field / Counter Operator), 2. 💼 Business Owner Perspective (Managing Director / Investor), 360° Multi-Perspective Project Audit Skill, 3. 💻 Senior Developer Perspective (Software Architect), 4. 🛡️ Cyber Security Expert Perspective (InfoSec / Penetration Tester), 5. 🔍 Debugger Perspective (QA & Edge-Case Specialist), 6. 📊 Accountant Expert Perspective (Financial Controller / Chartered Accountant), 7. 🎨 UI/UX Expert Perspective (Product Designer) (+2 more)
+
+### Community 48 - "stock/route.js"
+Cohesion: 0.22
+Nodes (15): DELETE(), GET(), POST(), ensureTranslationCacheTable(), fetchWithTimeout(), parseJsonObject(), POST(), translateWithGemini() (+7 more)
+
+### Community 51 - "AI Worker Orchestration (Architect + Workers Pattern)"
+Cohesion: 0.50
+Nodes (3): 1. Hierarchy & Roles:, 2. Standard Execution Flow:, AI Worker Orchestration (Architect + Workers Pattern)
+
+### Community 52 - "AI Worker Orchestration Skill"
+Cohesion: 0.50
+Nodes (3): AI Worker Orchestration Skill, Execution Pattern:, How it works:
+
+### Community 53 - "cloak/route.js"
+Cohesion: 0.39
+Nodes (8): dynamic, GET(), POST(), requireAdmin(), getSystemSetting(), invalidateLockCache(), isDatabaseStealthLocked(), setSystemSetting()
+
 ## Knowledge Gaps
-- **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **11 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `next` connect `next` to `db.js`, `ExpensesPage`, `icons.js`, `AllEntriesAuditPage`, `BillEntryPage`, `Home`, `package.json`, `quotation-generator/page.js`, `app_bill_entry_entry`?**
-  _High betweenness centrality (0.301) - this node is a cross-community bridge._
+- **Why does `next` connect `XIcon` to `getSql`, `ExpensesPage`, `next`, `AllEntriesAuditPage`, `BillEntryPage`, `Home`, `package.json`, `quotation-generator/page.js`, `app_bill_entry_entry`, `StaffAttendanceV2Page`, `db.js`, `work-orders/page.js`, `next`, `cash-book/page.js`, `expenses/route.js`, `entries/route.js`, `bill-entry/recycle-bin/route.js`, `bill-entry/route.js`, `stock/route.js`, `cloak/route.js`?**
+  _High betweenness centrality (0.306) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `BillEntryPage()` (e.g. with `handleClickOutside()` and `handleEscClose()`) actually correct?**
   _`BillEntryPage()` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **Should `db.js` be split into smaller, more focused modules?**
-  _Cohesion score 0.05049368828896388 - nodes in this community are weakly interconnected._
-- **Why does `AllEntriesAuditPage()` connect `AllEntriesAuditPage` to `ExpensesPage`, `icons.js`?**
-  _High betweenness centrality (0.059) - this node is a cross-community bridge._
 - **Should `ExpensesPage` be split into smaller, more focused modules?**
-  _Cohesion score 0.06730506155950752 - nodes in this community are weakly interconnected._
-- **Why does `ExpensesPage()` connect `ExpensesPage` to `icons.js`?**
-  _High betweenness centrality (0.059) - this node is a cross-community bridge._
-- **Should `icons.js` be split into smaller, more focused modules?**
-  _Cohesion score 0.056962025316455694 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.05986842105263158 - nodes in this community are weakly interconnected._
+- **Why does `ExpensesPage()` connect `ExpensesPage` to `icons.js`, `work-orders/page.js`, `Home`, `cash-book/page.js`, `XIcon`?**
+  _High betweenness centrality (0.056) - this node is a cross-community bridge._
+- **Should `next` be split into smaller, more focused modules?**
+  _Cohesion score 0.08708272859216255 - nodes in this community are weakly interconnected._
+- **Why does `AllEntriesAuditPage()` connect `AllEntriesAuditPage` to `ExpensesPage`, `icons.js`, `work-orders/page.js`, `cash-book/page.js`, `XIcon`?**
+  _High betweenness centrality (0.052) - this node is a cross-community bridge._
+- **Should `AllEntriesAuditPage` be split into smaller, more focused modules?**
+  _Cohesion score 0.06127946127946128 - nodes in this community are weakly interconnected._

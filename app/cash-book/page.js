@@ -4,7 +4,8 @@ import Link from "next/link";
 import TopPageNav from "@/lib/TopPageNav";
 import * as XLSX from "xlsx-js-style";
 import { exportReportToPdf } from "@/lib/pdfExport";
-import { batchTranslateTable, toBengaliDigits, translatePeriodLabel } from "@/lib/translator";
+import { COMPANY } from "@/lib/company";
+import { batchTranslateTable, BN_TERMS, toBengaliDigits, translatePeriodLabel } from "@/lib/translator";
 import {
   HomeIcon,
   DownloadIcon,
@@ -55,6 +56,7 @@ export default function CashBookPage() {
   const [error, setError] = useState("");
   const [rawInflow, setRawInflow] = useState([]);
   const [rawOutflow, setRawOutflow] = useState([]);
+  const [rawDueBills, setRawDueBills] = useState([]);
 
   // Filter states
   // preset: "daily" | "weekly" | "monthly" | "yearly" | "custom" | "all"
@@ -127,6 +129,7 @@ export default function CashBookPage() {
       } else {
         setRawInflow(data.inflow || []);
         setRawOutflow(data.outflow || []);
+        setRawDueBills(data.dueBills || []);
         if (data.openingSetting) {
           setOpeningSetting(data.openingSetting);
           setAdjustDate(data.openingSetting.date || "2026-11-01");
@@ -230,6 +233,10 @@ export default function CashBookPage() {
     return rawOutflow.filter((item) => filterInfo.match(item.date));
   }, [rawOutflow, filterInfo]);
 
+  const timeFilteredDueBills = useMemo(() => {
+    return rawDueBills.filter((item) => filterInfo.match(item.date));
+  }, [rawDueBills, filterInfo]);
+
   // Progressive Check and Balance: Compute opening cash balance for the active filter
   const periodOpeningBalance = useMemo(() => {
     const baseDate = openingSetting.date || "2026-11-01";
@@ -261,30 +268,57 @@ export default function CashBookPage() {
     return baseAmt + priorIn - priorOut;
   }, [openingSetting, filterInfo.startDate, rawInflow, rawOutflow]);
 
-  // Top KPI calculations (incorporating Opening Cash in Hand)
+  // Top KPI calculations (incorporating Opening Cash in Hand & Sale/Due/Advance breakdown)
   const kpiTotals = useMemo(() => {
     let totalInflow = 0;
+    let totalSaleCash = 0;
+    let totalDueCollection = 0;
+    let totalAdvanceReceived = 0;
+    let advanceCount = 0;
     timeFilteredInflow.forEach((i) => {
       totalInflow += Number(i.amount || 0);
+      totalSaleCash += Number(i.saleAmount || 0);
+      totalDueCollection += Number(i.dueAmount || 0);
+      const adv = Number(i.advanceAmount || 0);
+      totalAdvanceReceived += adv;
+      if (adv >= 0.005) advanceCount += 1;
     });
+
+    const totalDueTaken = timeFilteredDueBills.reduce((s, d) => s + Number(d.dueAmount || 0), 0);
+    const dueCount = timeFilteredDueBills.length;
 
     let totalOutflow = 0;
+    const catMap = new Map();
     timeFilteredOutflow.forEach((o) => {
-      totalOutflow += Number(o.amount || 0);
+      const amt = Number(o.amount || 0);
+      totalOutflow += amt;
+      const cat = o.category || "General Expense";
+      const cur = catMap.get(cat) || { category: cat, amount: 0, count: 0 };
+      cur.amount += amt;
+      cur.count += 1;
+      catMap.set(cat, cur);
     });
 
+    const outflowByCategory = Array.from(catMap.values()).sort((a, b) => b.amount - a.amount);
     const closingCashInHand = periodOpeningBalance + totalInflow - totalOutflow;
 
     return {
       openingBalance: periodOpeningBalance,
       totalInflow,
+      totalSaleCash,
+      totalDueCollection,
+      totalAdvanceReceived,
+      advanceCount,
+      totalDueTaken,
+      dueCount,
       totalOutflow,
+      outflowByCategory,
       closingCashInHand,
       netCashInHand: closingCashInHand,
       inflowCount: timeFilteredInflow.length,
       outflowCount: timeFilteredOutflow.length,
     };
-  }, [periodOpeningBalance, timeFilteredInflow, timeFilteredOutflow]);
+  }, [periodOpeningBalance, timeFilteredInflow, timeFilteredOutflow, timeFilteredDueBills]);
 
   // Filtered Inflow for Sheet 1
   const displayedInflow = useMemo(() => {
@@ -504,6 +538,16 @@ export default function CashBookPage() {
 
       const wb = XLSX.utils.book_new();
 
+      const chronSort = (a, b) => {
+        const dt = (a.date || "").localeCompare(b.date || "");
+        if (dt !== 0) return dt;
+        return Number(a.id || 0) - Number(b.id || 0);
+      };
+      const pdfInflowSorted = [...timeFilteredInflow].sort(chronSort);
+      const pdfAdvanceSorted = pdfInflowSorted.filter((r) => Number(r.advanceAmount || 0) >= 0.005);
+      const pdfDueSorted = [...timeFilteredDueBills].sort(chronSort);
+      const pdfOutflowSorted = [...timeFilteredOutflow].sort(chronSort);
+
       // Sheet 1: Summary & Cash Position
       const summaryRows = [
         ["CASH BOOK & CASH FLOW STATEMENT"],
@@ -513,8 +557,16 @@ export default function CashBookPage() {
         ["OVERALL CASH POSITION", ""],
         ["Opening Cash Balance (Baseline / Forwarded)", `৳ ${formatNum(kpiTotals.openingBalance, 0)}`],
         ["Total Cash Inflow (Sales, Advances & Due Received)", `৳ ${formatNum(kpiTotals.totalInflow, 0)}`],
+        ["  - Sales Cash", `৳ ${formatNum(kpiTotals.totalSaleCash, 0)}`],
+        ["  - Due Collection", `৳ ${formatNum(kpiTotals.totalDueCollection, 0)}`],
+        ["  - Advance Received", `৳ ${formatNum(kpiTotals.totalAdvanceReceived, 0)}`],
         ["Total Cash Outflow (Expenses & Payouts)", `৳ ${formatNum(kpiTotals.totalOutflow, 0)}`],
+        ...kpiTotals.outflowByCategory.map((c) => [`  - ${c.category} (${c.count})`, `৳ ${formatNum(c.amount, 0)}`]),
         ["Closing Cash in Hand (Drawer Balance)", `৳ ${formatNum(kpiTotals.closingCashInHand, 0)}`],
+        [],
+        ["ADVANCE & DUE SUMMARY (SELECTED PERIOD)", ""],
+        [`Advance Received (${kpiTotals.advanceCount})`, `৳ ${formatNum(kpiTotals.totalAdvanceReceived, 0)}`],
+        [`New Due / Credit Sales (${kpiTotals.dueCount})`, `৳ ${formatNum(kpiTotals.totalDueTaken, 0)}`],
         ["Cash Inflow Transactions Count", String(kpiTotals.inflowCount)],
         ["Cash Outflow Transactions Count", String(kpiTotals.outflowCount)],
       ];
@@ -526,7 +578,7 @@ export default function CashBookPage() {
         ? ["ক্রম", "তারিখ", "মেমো / বিল নং", "কাস্টমার নাম", "মোবাইল", "লেনদেনের ধরণ", "কাজের বিবরণ / নোট", "আদায়কৃত ক্যাশ (৳)", "এন্ট্রি বাই"]
         : ["SL", "Date", "Memo/Bill #", "Customer Name", "Mobile", "Transaction Type", "Description / Note", "Cash Received (Tk)", "Entry By"];
 
-      const inRows = displayedInflow.map((r, idx) => [
+      const inRows = pdfInflowSorted.map((r, idx) => [
         numFn(String(idx + 1)),
         r.date,
         r.billNo,
@@ -553,12 +605,54 @@ export default function CashBookPage() {
       const wsInflow = XLSX.utils.aoa_to_sheet([inHeaders, ...inRows, inTotalRow]);
       XLSX.utils.book_append_sheet(wb, wsInflow, isBn ? "ক্যাশ জমা (Inflow)" : "Cash Inflow");
 
-      // Sheet 3: Cash Outflow
+      // Sheet 3: Advance Received
+      const advHeaders = isBn
+        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমার নাম", "অগ্রিম (৳)"]
+        : ["SL", "Date", "Bill #", "Customer Name", "Advance (Tk)"];
+      const advRows = pdfAdvanceSorted.map((r, idx) => [
+        numFn(String(idx + 1)),
+        r.date,
+        r.billNo,
+        r.party,
+        numFn(formatNum(r.advanceAmount, 0)),
+      ]);
+      const advTotalRow = ["", "", "", isBn ? "মোট অগ্রিম:" : "TOTAL ADVANCE:", numFn(formatNum(kpiTotals.totalAdvanceReceived, 0))];
+      const wsAdv = XLSX.utils.aoa_to_sheet([advHeaders, ...advRows, advTotalRow]);
+      XLSX.utils.book_append_sheet(wb, wsAdv, isBn ? "অগ্রিম জমা" : "Advance Received");
+
+      // Sheet 4: Due / Credit Sales
+      const dueHeaders = isBn
+        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমার নাম", "মোট বিল", "জমা", "বাকি (৳)"]
+        : ["SL", "Date", "Bill #", "Customer Name", "Total Bill", "Paid", "Due (Tk)"];
+      const dueRows = pdfDueSorted.map((r, idx) => [
+        numFn(String(idx + 1)),
+        r.date,
+        r.billNo,
+        r.party,
+        numFn(formatNum(r.totalBill, 0)),
+        numFn(formatNum(r.paid, 0)),
+        numFn(formatNum(r.dueAmount, 0)),
+      ]);
+      const dueTotalBillSum = pdfDueSorted.reduce((s, r) => s + Number(r.totalBill || 0), 0);
+      const duePaidSum = pdfDueSorted.reduce((s, r) => s + Number(r.paid || 0), 0);
+      const dueTotalRow = [
+        "",
+        "",
+        "",
+        isBn ? "মোট বাকি:" : "TOTAL DUE:",
+        numFn(formatNum(dueTotalBillSum, 0)),
+        numFn(formatNum(duePaidSum, 0)),
+        numFn(formatNum(kpiTotals.totalDueTaken, 0)),
+      ];
+      const wsDue = XLSX.utils.aoa_to_sheet([dueHeaders, ...dueRows, dueTotalRow]);
+      XLSX.utils.book_append_sheet(wb, wsDue, isBn ? "বাকি তালিকা" : "Due Sales");
+
+      // Sheet 5: Cash Outflow
       const outHeaders = isBn
         ? ["ক্রম", "তারিখ", "খরচের খাত / ক্যাটাগরি", "কাকে দেওয়া হয়েছে", "খরচের বিবরণ / নোট", "পেমেন্ট মাধ্যম", "খরচের টাকা (৳)", "এন্ট্রি বাই"]
         : ["SL", "Date", "Expense Category", "Paid To / Staff", "Note / Purpose", "Payment Method", "Cash Paid (Tk)", "Entry By"];
 
-      const outRows = displayedOutflow.map((r, idx) => [
+      const outRows = pdfOutflowSorted.map((r, idx) => [
         numFn(String(idx + 1)),
         r.date,
         r.category,
@@ -595,45 +689,208 @@ export default function CashBookPage() {
   }
 
   /* ===================================================================
-     EXPORT: PDF (.pdf)
+     EXPORT: PDF (.pdf) — Clean Monochrome Portrait A4 (Option 1)
   =================================================================== */
   async function handleExportPdf(lang = "en") {
     try {
       setTranslating(true);
       const isBn = lang === "bn";
       const numFn = isBn ? toBengaliDigits : (v) => v;
-      const periodLabel = isBn ? translatePeriodLabel(filterInfo.label) : filterInfo.label;
 
+      const formatAmt = (val) =>
+        isBn ? `${toBengaliDigits(formatNum(val, 0))} টাকা` : `Tk ${formatNum(val, 0)}`;
+
+      const formatPdfPeriod = () => {
+        if (!isBn) return filterInfo.label;
+        if (preset === "daily") return `দিন: ${toBengaliDigits(selectedDate)}`;
+        if (preset === "weekly") {
+          return `সপ্তাহ: ${toBengaliDigits(filterInfo.startDate)} থেকে ${toBengaliDigits(filterInfo.endDate)}`;
+        }
+        if (preset === "monthly") return `মাস: ${toBengaliDigits(selectedMonth)}`;
+        if (preset === "yearly") return `বছর: ${toBengaliDigits(selectedYear)}`;
+        if (preset === "custom") {
+          return `সময়কাল: ${toBengaliDigits(filterInfo.startDate)} থেকে ${toBengaliDigits(filterInfo.endDate)}`;
+        }
+        return translatePeriodLabel("All Time") || "সর্বকালীন";
+      };
+
+      const shortTypeLabel = (shortType) => {
+        if (!isBn) {
+          const enMap = {
+            Sale: "Sale",
+            "Due Paid": "Due Paid",
+            Advance: "Advance",
+            "Sale + Due": "Sale + Due",
+            "Sale + Advance": "Sale + Adv",
+            "Due + Advance": "Due + Adv",
+            "Sale + Due + Adv": "Sale+Due+Adv",
+          };
+          return enMap[shortType] || shortType || "Sale";
+        }
+        const bnMap = {
+          Sale: "নগদ বিক্রি",
+          "Due Paid": "বাকি পরিশোধ",
+          Advance: "অগ্রিম",
+          "Sale + Due": "বিক্রি + বাকি",
+          "Sale + Advance": "বিক্রি + অগ্রিম",
+          "Due + Advance": "বাকি + অগ্রিম",
+          "Sale + Due + Adv": "বিক্রি+বাকি+অগ্রিম",
+        };
+        return bnMap[shortType] || "নগদ বিক্রি";
+      };
+
+      const periodLabel = formatPdfPeriod();
+
+      // Always export time-filtered records sorted chronologically (oldest -> newest)
+      // so Summary totals and detail tables always match exactly.
+      const chronSort = (a, b) => {
+        const dt = (a.date || "").localeCompare(b.date || "");
+        if (dt !== 0) return dt;
+        return Number(a.id || 0) - Number(b.id || 0);
+      };
+      const inflowSorted = [...timeFilteredInflow].sort(chronSort);
+      const advanceSorted = inflowSorted.filter((r) => Number(r.advanceAmount || 0) >= 0.005);
+      const dueSorted = [...timeFilteredDueBills].sort(chronSort);
+      const outflowSorted = [...timeFilteredOutflow].sort(chronSort);
+
+      // Translate categories, Cash Inflow parties, Due parties, and Cash Outflow notes in parallel for Bangla mode
+      const catLabelMap = new Map();
+      const missingCats = [];
+      kpiTotals.outflowByCategory.forEach((c) => {
+        if (!isBn) {
+          catLabelMap.set(c.category, c.category);
+        } else if (BN_TERMS[c.category]) {
+          catLabelMap.set(c.category, BN_TERMS[c.category]);
+        } else {
+          missingCats.push(c.category);
+        }
+      });
+
+      const inflowPartyInputs = inflowSorted.map((r) => [r.party || "—"]);
+      const duePartyInputs = dueSorted.map((r) => [r.party || "—"]);
+      const outPartyNotes = outflowSorted.map((r) => {
+        const p = (r.party || "").trim();
+        const n = (r.note || "").trim();
+        if (!p && !n) return "-";
+        if (!p) return n;
+        if (!n) return p;
+        if (n.toLowerCase().includes(p.toLowerCase())) return n;
+        if (p.toLowerCase().includes(n.toLowerCase())) return p;
+        return `${p} - ${n}`;
+      });
+      const outNoteInputs = outPartyNotes.map((t) => [t]);
+      const outContexts = outflowSorted.map((r) => r.category || "General");
+
+      let translatedParties = inflowPartyInputs;
+      let translatedDueParties = duePartyInputs;
+      let translatedOutNotes = outNoteInputs;
+      if (isBn) {
+        const [translatedCats, partiesRes, duePartiesRes, outNotesRes] = await Promise.all([
+          missingCats.length > 0
+            ? batchTranslateTable(missingCats.map((c) => [c]), null, "Expense Category")
+            : Promise.resolve([]),
+          inflowPartyInputs.length > 0
+            ? batchTranslateTable(inflowPartyInputs, null, "Customer")
+            : Promise.resolve([]),
+          duePartyInputs.length > 0
+            ? batchTranslateTable(duePartyInputs, null, "Customer")
+            : Promise.resolve([]),
+          outNoteInputs.length > 0
+            ? batchTranslateTable(outNoteInputs, null, outContexts)
+            : Promise.resolve([]),
+        ]);
+        missingCats.forEach((orig, idx) => {
+          catLabelMap.set(orig, translatedCats[idx]?.[0] || orig);
+        });
+        translatedParties = partiesRes;
+        translatedDueParties = duePartiesRes;
+        translatedOutNotes = outNotesRes;
+      }
+
+      const inflowPartyById = new Map();
+      inflowSorted.forEach((r, idx) => {
+        inflowPartyById.set(r.id, translatedParties[idx]?.[0] || r.party || "-");
+      });
+
+      // SHEET 1: SUMMARY
       const summaryHeaders = isBn
-        ? ["বিবরণ", "হিসাব / পরিমাণ"]
+        ? ["বিবরণ", "পরিমাণ"]
         : ["Summary", "Amount"];
 
-      const summaryRows = [
-        [isBn ? "সময়কাল" : "Period", periodLabel],
-        [isBn ? "ওপেনিং ক্যাশ ব্যালেন্স" : "Opening Cash Balance", `Tk ${numFn(formatNum(kpiTotals.openingBalance, 0))}`],
-        [isBn ? "মোট ক্যাশ জমা" : "Total Cash Inflow", `Tk ${numFn(formatNum(kpiTotals.totalInflow, 0))}`],
-        [isBn ? "মোট ক্যাশ খরচ" : "Total Cash Outflow", `Tk ${numFn(formatNum(kpiTotals.totalOutflow, 0))}`],
-        [isBn ? "বর্তমান ক্যাশ ব্যালেন্স (ড্রয়ার)" : "Closing Cash in Hand", `Tk ${numFn(formatNum(kpiTotals.closingCashInHand, 0))}`],
+      const summaryRows = [];
+      const boldRows = [];
+      const subRows = [];
+
+      summaryRows.push([isBn ? "সময়কাল" : "Period", periodLabel]);
+
+      boldRows.push(summaryRows.length);
+      summaryRows.push([
+        isBn ? "পূর্বের ক্যাশ ব্যালেন্স" : "Opening Cash Balance",
+        formatAmt(kpiTotals.openingBalance),
+      ]);
+
+      boldRows.push(summaryRows.length);
+      summaryRows.push([
+        isBn
+          ? `মোট ক্যাশ জমা (${numFn(kpiTotals.inflowCount)} টি)`
+          : `Total Cash Inflow (${kpiTotals.inflowCount})`,
+        formatAmt(kpiTotals.totalInflow),
+      ]);
+
+      subRows.push(summaryRows.length);
+      summaryRows.push([
+        isBn ? "    - নগদ বিক্রি" : "    - Sales Cash",
+        formatAmt(kpiTotals.totalSaleCash),
+      ]);
+      subRows.push(summaryRows.length);
+      summaryRows.push([
+        isBn ? "    - বাকি পরিশোধ" : "    - Due Collection",
+        formatAmt(kpiTotals.totalDueCollection),
+      ]);
+      subRows.push(summaryRows.length);
+      summaryRows.push([
+        isBn ? "    - অগ্রিম জমা" : "    - Advance Received",
+        formatAmt(kpiTotals.totalAdvanceReceived),
+      ]);
+
+      boldRows.push(summaryRows.length);
+      summaryRows.push([
+        isBn
+          ? `মোট ক্যাশ খরচ (${numFn(kpiTotals.outflowCount)} টি)`
+          : `Total Cash Outflow (${kpiTotals.outflowCount})`,
+        formatAmt(kpiTotals.totalOutflow),
+      ]);
+
+      kpiTotals.outflowByCategory.forEach((c) => {
+        subRows.push(summaryRows.length);
+        const label = catLabelMap.get(c.category) || c.category;
+        summaryRows.push([
+          isBn ? `    - ${label} (${numFn(c.count)})` : `    - ${label} (${c.count})`,
+          formatAmt(c.amount),
+        ]);
+      });
+
+      const summaryFoot = [
+        [
+          isBn ? "বর্তমান ক্যাশ ব্যালেন্স (ড্রয়ার)" : "Closing Cash in Hand",
+          formatAmt(kpiTotals.closingCashInHand),
+        ],
       ];
 
+      // SHEET 2: CASH INFLOW (Portrait: SL | Date | Bill # | Customer Name | Type | Amount)
       const inHeaders = isBn
-        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমারের নাম", "মোবাইল", "টাকা (Tk)"]
-        : ["SL", "Date", "Bill #", "Customer Name", "Mobile", "Amount (Tk)"];
+        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমারের নাম", "ধরন", "টাকা"]
+        : ["SL", "Date", "Bill #", "Customer Name", "Type", "Amount (Tk)"];
 
-      let inRows = displayedInflow.map((r, idx) => [
+      const inRows = inflowSorted.map((r, idx) => [
         numFn(String(idx + 1)),
-        numFn(r.date || "—"),
-        r.billNo || "—",
-        r.party || "—",
-        numFn(r.phone || "—"),
+        numFn(r.date || "-"),
+        r.billNo || "-",
+        translatedParties[idx]?.[0] || r.party || "-",
+        shortTypeLabel(r.shortType),
         numFn(formatNum(r.amount, 0)),
       ]);
 
-      if (isBn && inRows.length > 0) {
-        inRows = await batchTranslateTable(inRows);
-      }
-
-      const displayedInTotal = displayedInflow.reduce((s, r) => s + Number(r.amount || 0), 0);
       const inFoot = [
         [
           "",
@@ -641,78 +898,179 @@ export default function CashBookPage() {
           "",
           "",
           isBn ? "মোট জমা:" : "TOTAL INFLOW:",
-          numFn(formatNum(displayedInTotal, 0)),
+          numFn(formatNum(kpiTotals.totalInflow, 0)),
         ],
       ];
 
+      // SHEET 3: CASH OUTFLOW (Portrait: SL | Date | Category | Paid To / Note | Amount)
       const outHeaders = isBn
-        ? ["ক্রম", "তারিখ", "খরচের খাত", "বিবরণ / কাকে দেওয়া হয়েছে", "টাকা (Tk)"]
+        ? ["ক্রম", "তারিখ", "খরচের খাত", "বিবরণ / কাকে দেওয়া হয়েছে", "টাকা"]
         : ["SL", "Date", "Category", "Paid To / Note", "Amount (Tk)"];
 
-      let outRows = displayedOutflow.map((r, idx) => {
-        const partyNote =
-          r.party && r.note && r.note !== r.party
-            ? `${r.party} - ${r.note}`
-            : (r.party || r.note || "—");
+      const outRows = outflowSorted.map((r, idx) => {
+        const cat = r.category || (isBn ? "সাধারণ খরচ" : "General Expense");
         return [
           numFn(String(idx + 1)),
-          numFn(r.date || "—"),
-          r.category || "—",
-          partyNote,
+          numFn(r.date || "-"),
+          catLabelMap.get(r.category) || BN_TERMS[cat] || cat,
+          translatedOutNotes[idx]?.[0] || outPartyNotes[idx],
           numFn(formatNum(r.amount, 0)),
         ];
       });
 
-      if (isBn && outRows.length > 0) {
-        outRows = await batchTranslateTable(outRows);
-      }
-
-      const displayedOutTotal = displayedOutflow.reduce((s, r) => s + Number(r.amount || 0), 0);
       const outFoot = [
         [
           "",
           "",
           "",
           isBn ? "মোট খরচ:" : "TOTAL OUTFLOW:",
-          numFn(formatNum(displayedOutTotal, 0)),
+          numFn(formatNum(kpiTotals.totalOutflow, 0)),
         ],
       ];
+
+      // SHEET 3: ADVANCE RECEIVED (dedicated page right after Cash Inflow)
+      const advHeaders = isBn
+        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমারের নাম", "অগ্রিম (টাকা)"]
+        : ["SL", "Date", "Bill #", "Customer Name", "Advance (Tk)"];
+
+      const advRows = advanceSorted.length > 0
+        ? advanceSorted.map((r, idx) => [
+            numFn(String(idx + 1)),
+            numFn(r.date || "-"),
+            r.billNo || "-",
+            inflowPartyById.get(r.id) || r.party || "-",
+            numFn(formatNum(r.advanceAmount, 0)),
+          ])
+        : [["", "", "", isBn ? "এই সময়ে কোনো অগ্রিম জমা নেই" : "No advance received in this period", ""]];
+
+      const advFoot = advanceSorted.length > 0
+        ? [
+            [
+              "",
+              "",
+              "",
+              isBn ? "মোট অগ্রিম:" : "TOTAL ADVANCE:",
+              numFn(formatNum(kpiTotals.totalAdvanceReceived, 0)),
+            ],
+          ]
+        : [];
+
+      // SHEET 4: DUE / CREDIT SALES (dedicated page right after Advance Received)
+      const dueHeaders = isBn
+        ? ["ক্রম", "তারিখ", "বিল নং", "কাস্টমারের নাম", "মোট বিল", "জমা", "বাকি"]
+        : ["SL", "Date", "Bill #", "Customer Name", "Total Bill", "Paid", "Due (Tk)"];
+
+      const dueRows = dueSorted.length > 0
+        ? dueSorted.map((r, idx) => [
+            numFn(String(idx + 1)),
+            numFn(r.date || "-"),
+            r.billNo || "-",
+            translatedDueParties[idx]?.[0] || r.party || "-",
+            numFn(formatNum(r.totalBill, 0)),
+            numFn(formatNum(r.paid, 0)),
+            numFn(formatNum(r.dueAmount, 0)),
+          ])
+        : [["", "", "", isBn ? "এই সময়ে কোনো বাকি বিক্রি নেই" : "No due / credit sales in this period", "", "", ""]];
+
+      const dueTotalBillSum = dueSorted.reduce((s, r) => s + Number(r.totalBill || 0), 0);
+      const duePaidSum = dueSorted.reduce((s, r) => s + Number(r.paid || 0), 0);
+      const dueAmountSum = dueSorted.reduce((s, r) => s + Number(r.dueAmount || 0), 0);
+      const dueFoot = dueSorted.length > 0
+        ? [
+            [
+              "",
+              "",
+              "",
+              isBn ? "মোট বাকি:" : "TOTAL DUE:",
+              numFn(formatNum(dueTotalBillSum, 0)),
+              numFn(formatNum(duePaidSum, 0)),
+              numFn(formatNum(dueAmountSum, 0)),
+            ],
+          ]
+        : [];
 
       const safePeriod = filterInfo.label.replace(/[^a-zA-Z0-9_-]/g, "_");
 
       await exportReportToPdf({
         filename: `Cash_Book_${safePeriod}_${lang}.pdf`,
-        title: isBn ? "ক্যাশ বুক ও ক্যাশ ফ্লো বিবরণী" : "CASH BOOK & CASH FLOW STATEMENT",
+        companyName: isBn ? "চৌধুরী ইঞ্জিনিয়ারিং ওয়ার্কস" : COMPANY.name.toUpperCase(),
+        title: isBn ? "ক্যাশ বুক বিবরণী" : "CASH BOOK STATEMENT",
         subtitle: isBn
-          ? `${periodLabel}   |   বর্তমান ক্যাশ: Tk ${numFn(formatNum(kpiTotals.closingCashInHand, 0))}`
-          : `${periodLabel}   |   Closing Cash: Tk ${formatNum(kpiTotals.closingCashInHand, 0)}`,
+          ? `${periodLabel}   |   বর্তমান ক্যাশ: ${formatAmt(kpiTotals.closingCashInHand)}`
+          : `${periodLabel}   |   Closing Cash: ${formatAmt(kpiTotals.closingCashInHand)}`,
         sheets: [
           {
-            sheetTitle: isBn ? "সংক্ষিপ্ত বিবরণ" : "Summary",
+            sheetTitle: isBn ? "সংক্ষিপ্ত হিসাব" : "Summary",
             headers: summaryHeaders,
             rows: summaryRows,
+            summaryRows: summaryFoot,
+            boldRows,
+            subRows,
+            rightAlignCols: [1],
+            colWidths: { 0: 365, 1: 182 },
+          },
+          {
+            sheetTitle: isBn ? "অগ্রিম ও বাকি সারাংশ (নির্বাচিত সময়কাল)" : "Advance & Due Summary (Selected Period)",
+            headers: isBn ? ["বিবরণ", "পরিমাণ"] : ["Item", "Amount"],
+            rows: [
+              [
+                isBn ? `অগ্রিম জমা (${numFn(kpiTotals.advanceCount)} টি)` : `Advance Received (${kpiTotals.advanceCount})`,
+                formatAmt(kpiTotals.totalAdvanceReceived),
+              ],
+              [
+                isBn ? `নতুন বাকি বিক্রি (${numFn(kpiTotals.dueCount)} টি)` : `New Due / Credit Sales (${kpiTotals.dueCount})`,
+                formatAmt(kpiTotals.totalDueTaken),
+              ],
+            ],
             summaryRows: [],
             rightAlignCols: [1],
+            colWidths: { 0: 365, 1: 182 },
           },
           {
             sheetTitle: isBn ? "ক্যাশ জমা" : "Cash Inflow",
             headers: inHeaders,
             rows: inRows,
             summaryRows: inFoot,
+            centerAlignCols: [0, 1],
             rightAlignCols: [5],
+            colWidths: { 0: 32, 1: 68, 2: 66, 3: 205, 4: 90, 5: 86 },
+            startOnNewPage: true,
+          },
+          {
+            sheetTitle: isBn ? "অগ্রিম জমা তালিকা" : "Advance Received",
+            headers: advHeaders,
+            rows: advRows,
+            summaryRows: advFoot,
+            centerAlignCols: [0, 1],
+            rightAlignCols: [4],
+            colWidths: { 0: 34, 1: 74, 2: 74, 3: 265, 4: 100 },
+            startOnNewPage: true,
+          },
+          {
+            sheetTitle: isBn ? "বাকি তালিকা" : "Due / Credit Sales",
+            headers: dueHeaders,
+            rows: dueRows,
+            summaryRows: dueFoot,
+            centerAlignCols: [0, 1],
+            rightAlignCols: [4, 5, 6],
+            colWidths: { 0: 28, 1: 62, 2: 56, 3: 173, 4: 76, 5: 76, 6: 76 },
+            fitOrNewPage: true,
           },
           {
             sheetTitle: isBn ? "ক্যাশ খরচ" : "Cash Outflow",
             headers: outHeaders,
             rows: outRows,
             summaryRows: outFoot,
+            centerAlignCols: [0, 1],
             rightAlignCols: [4],
+            colWidths: { 0: 32, 1: 68, 2: 115, 3: 242, 4: 90 },
             startOnNewPage: true,
           },
         ],
         lang,
-        orientation: "landscape",
+        orientation: "portrait",
         monochrome: true,
+        compactPortrait: true,
       });
     } catch (err) {
       console.error(err);
@@ -1018,7 +1376,7 @@ export default function CashBookPage() {
           </div>
           <div className="cb-kpi-value inflow">৳{formatNum(kpiTotals.totalInflow, 0)}</div>
           <div className="cb-kpi-sub">
-            Sales, Customer Advances &amp; Due Collections
+            Sale: ৳{formatNum(kpiTotals.totalSaleCash, 0)} • Due: ৳{formatNum(kpiTotals.totalDueCollection, 0)} • Adv: ৳{formatNum(kpiTotals.totalAdvanceReceived, 0)}
           </div>
         </div>
 
@@ -1242,6 +1600,8 @@ export default function CashBookPage() {
                 >
                   <option value="all">All Types</option>
                   <option value="Sales Cash">Sales Cash</option>
+                  <option value="Sale + Due Collection">Sale + Due Collection</option>
+                  <option value="Sale + Advance">Sale + Advance</option>
                   <option value="Due Collection / Payment">Due Collections</option>
                   <option value="Advance Received">Advance Received</option>
                   <option value="Full Sales Payment">Full Payments</option>
@@ -1487,7 +1847,7 @@ export default function CashBookPage() {
             </div>
 
             <p style={{ fontSize: "0.84rem", color: "#64748b", margin: "0 0 16px", lineHeight: 1.4 }}>
-              Choose your preferred report language. The file will include the top KPI summary calculations along with Sheet 1 (Cash Inflow) and Sheet 2 (Cash Outflow) for <strong>{filterInfo.label}</strong>.
+              Choose your preferred report language. The portrait PDF includes 5 dedicated sections: Summary, Cash Inflow, Advance Received, Due / Credit Sales, and Cash Outflow for <strong>{filterInfo.label}</strong>.
             </p>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 16 }}>

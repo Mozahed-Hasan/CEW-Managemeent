@@ -5,7 +5,7 @@ import { isStealthCloaked, getAuthUser } from "@/lib/serverAuth";
 export async function GET(req) {
   try {
     if (await isStealthCloaked(req)) {
-      return NextResponse.json({ inflow: [], outflow: [], totals: {} });
+      return NextResponse.json({ inflow: [], outflow: [], dueBills: [], totals: {} });
     }
 
     const auth = await getAuthUser(req);
@@ -16,8 +16,8 @@ export async function GET(req) {
     const sql = getSql();
     await initPg(sql);
 
-    // 1. Fetch all Cash Inflows: Customer Bills where client_payment > 0
-    // (covers cash sales, advance received, due payments received)
+    // 1. Fetch all non-deleted Customer Bills chronologically so we can compute exact
+    // per-customer running balances and accurately split payment into Sale / Due / Advance.
     const billsRows = await sql`
       SELECT id,
              to_char(bill_date, 'YYYY-MM-DD') AS date,
@@ -41,12 +41,7 @@ export async function GET(req) {
              COALESCE(cancel_refund_mode, 'refunded') AS cancel_refund_mode
       FROM customer_bills
       WHERE COALESCE(is_deleted, false) = false
-        AND client_payment > 0
-        AND (
-          COALESCE(status, 'active') != 'cancelled'
-          OR COALESCE(cancel_refund_mode, 'refunded') = 'keep_advance'
-        )
-      ORDER BY bill_date DESC, id DESC
+      ORDER BY bill_date ASC, id ASC
     `;
 
     // 2. Fetch all Cash Outflows: Expenses with Cash payment method (or blank/non-bank)
@@ -100,55 +95,209 @@ export async function GET(req) {
       ORDER BY entry_date DESC, id DESC
     `;
 
-    // Process & classify cash inflows
-    const inflow = billsRows.map((b) => {
-      const totalBill = Number(b.total_bill || 0);
-      const payment = Number(b.payment || 0);
-      const dueAdv = Number(b.due_advance || 0);
+    // Process & accurately classify cash inflows using per-customer running balance
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-      let transType = "Sales Cash";
-      if (b.status === "cancelled" && b.cancel_refund_mode === "keep_advance") {
-        transType = "Advance (Cancelled Sale)";
-      } else if (b.is_opening_balance) {
-        transType = "Opening Balance";
-      } else if (totalBill === 0 && payment > 0) {
-        transType = "Due Collection / Payment";
-      } else if (dueAdv < 0) {
-        transType = "Advance Received";
-      } else if (payment < totalBill) {
-        transType = "Sales Partial / Advance";
-      } else if (payment >= totalBill) {
-        transType = "Full Sales Payment";
+    const getCustKey = (b) => {
+      if (b.customer_id && b.customer_id.trim()) return `ID:${b.customer_id.trim()}`;
+      if (b.customer_mobile && b.customer_mobile.trim()) {
+        const clean = b.customer_mobile.replace(/[^0-9]/g, "");
+        if (clean.length >= 6) return `MOB:${clean}`;
       }
+      return `BILL:${b.id}`;
+    };
 
-      // Summarize items for clean display
-      let itemDesc = "";
-      if (Array.isArray(b.items) && b.items.length > 0) {
-        itemDesc = b.items
-          .map((it) => it.description || it.item_name || it.name || "")
-          .filter(Boolean)
-          .join(", ");
-      }
-      if (!itemDesc && b.note) {
-        itemDesc = b.note;
-      }
+    const customerBillsMap = new Map();
+    billsRows.forEach((b) => {
+      const key = getCustKey(b);
+      if (!customerBillsMap.has(key)) customerBillsMap.set(key, []);
+      customerBillsMap.get(key).push(b);
+    });
 
-      return {
-        id: b.id,
-        source: "customer_bill",
-        date: b.date,
-        billNo: b.bill_no || "—",
-        party: b.customer_name || "Unknown Customer",
-        phone: b.customer_mobile || "",
-        transType,
-        totalBill,
-        amount: payment,
-        dueAdvance: dueAdv,
-        description: itemDesc || transType,
-        note: b.note || "",
-        entryBy: b.entry_by,
-        createdAt: b.created_at,
-      };
+    const inflow = [];
+    const dueBills = [];
+
+    customerBillsMap.forEach((cList) => {
+      const sorted = [...cList].sort((a, b) => {
+        if (a.date && b.date && a.date !== b.date) {
+          return a.date.localeCompare(b.date);
+        }
+        const idA = Number(a.id) || 0;
+        const idB = Number(b.id) || 0;
+        if (idA !== idB) return idA - idB;
+        return (a.created_at || "").localeCompare(b.created_at || "");
+      });
+
+      let running = 0;
+      sorted.forEach((b) => {
+        const prev = running;
+        const isCancelled = b.status === "cancelled";
+        const totalBill = isCancelled ? 0 : round2(b.total_bill);
+        const payment = isCancelled
+          ? (b.cancel_refund_mode === "keep_advance" ? round2(b.payment) : 0)
+          : round2(b.payment);
+
+        const discountVal = isCancelled ? 0 : round2(b.discount);
+        const itemsArr = Array.isArray(b.items) ? b.items : [];
+        const itemsSum = itemsArr.reduce((s, it) => s + (parseFloat(it?.subtotal) || 0), 0);
+        const grossBill = round2(itemsSum + Number(b.labour_charge || 0) + Number(b.transport_cost || 0));
+        const settlementDiscount = (!isCancelled && !b.is_opening_balance && discountVal > 0 && totalBill === 0)
+          ? Math.max(0, round2(discountVal - grossBill))
+          : 0;
+
+        let net = isCancelled
+          ? -payment
+          : b.is_opening_balance
+            ? round2(Number(b.due_advance) || (totalBill - payment))
+            : round2(totalBill - settlementDiscount - payment);
+        if (Math.abs(net) < 0.005) net = 0;
+
+        running = round2(running + net);
+        if (Math.abs(running) < 0.005) running = 0;
+
+        let dueThisBill = 0;
+        if (!isCancelled && !b.is_opening_balance && totalBill - payment - settlementDiscount >= 0.005) {
+          const shortfall = round2(totalBill - payment - settlementDiscount);
+          if (prev <= -0.005) {
+            const availableAdvance = Math.abs(prev);
+            dueThisBill = availableAdvance >= shortfall ? 0 : round2(shortfall - availableAdvance);
+          } else {
+            dueThisBill = shortfall;
+          }
+        }
+        if (dueThisBill >= 0.005) {
+          dueBills.push({
+            id: b.id,
+            date: b.date,
+            billNo: b.bill_no || "—",
+            party: b.customer_name || "Unknown Customer",
+            phone: b.customer_mobile || "",
+            totalBill,
+            paid: payment,
+            dueAmount: dueThisBill,
+            runningBalance: running,
+            note: b.note || "",
+            entryBy: b.entry_by,
+          });
+        }
+
+        if (!(payment > 0 && (!isCancelled || b.cancel_refund_mode === "keep_advance"))) {
+          return;
+        }
+
+        let saleAmount = 0;
+        let dueAmount = 0;
+        let advanceAmount = 0;
+
+        if (isCancelled && b.cancel_refund_mode === "keep_advance") {
+          saleAmount = 0;
+          dueAmount = 0;
+          advanceAmount = payment;
+        } else if (b.is_opening_balance) {
+          if (totalBill > 0) {
+            saleAmount = round2(Math.min(payment, totalBill));
+            const excess = round2(Math.max(0, payment - saleAmount));
+            dueAmount = prev >= 0.005 ? round2(Math.min(prev, excess)) : 0;
+            advanceAmount = round2(Math.max(0, excess - dueAmount));
+          } else if (Number(b.due_advance) < 0) {
+            saleAmount = 0;
+            dueAmount = 0;
+            advanceAmount = payment;
+          } else {
+            saleAmount = 0;
+            dueAmount = prev >= 0.005 ? round2(Math.min(prev, payment)) : 0;
+            advanceAmount = round2(Math.max(0, payment - dueAmount));
+          }
+        } else {
+          saleAmount = round2(Math.min(payment, totalBill));
+          const cashExcess = round2(Math.max(0, payment - saleAmount));
+          if (cashExcess >= 0.005) {
+            if (prev >= 0.005) {
+              dueAmount = round2(Math.min(prev, cashExcess));
+              advanceAmount = round2(Math.max(0, cashExcess - dueAmount));
+            } else {
+              dueAmount = 0;
+              advanceAmount = cashExcess;
+            }
+          }
+        }
+
+        const hasSale = saleAmount >= 0.005;
+        const hasDue = dueAmount >= 0.005;
+        const hasAdv = advanceAmount >= 0.005;
+
+        let shortType = "Sale";
+        if (hasSale && hasDue && hasAdv) shortType = "Sale + Due + Adv";
+        else if (hasSale && hasDue) shortType = "Sale + Due";
+        else if (hasSale && hasAdv) shortType = "Sale + Advance";
+        else if (hasDue && hasAdv) shortType = "Due + Advance";
+        else if (hasDue) shortType = "Due Paid";
+        else if (hasAdv) shortType = "Advance";
+
+        let transType = "Sales Cash";
+        if (isCancelled && b.cancel_refund_mode === "keep_advance") {
+          transType = "Advance (Cancelled Sale)";
+        } else if (b.is_opening_balance) {
+          transType = "Opening Balance";
+        } else if (hasSale && hasDue) {
+          transType = "Sale + Due Collection";
+        } else if (hasSale && hasAdv) {
+          transType = "Sale + Advance";
+        } else if (hasDue && !hasSale) {
+          transType = "Due Collection / Payment";
+        } else if (hasAdv && !hasSale && !hasDue) {
+          transType = "Advance Received";
+        } else if (hasSale && payment < totalBill) {
+          transType = "Sales Partial / Advance";
+        } else if (hasSale) {
+          transType = "Full Sales Payment";
+        }
+
+        // Summarize items for clean display
+        let itemDesc = "";
+        if (itemsArr.length > 0) {
+          itemDesc = itemsArr
+            .map((it) => it.description || it.item_name || it.name || "")
+            .filter(Boolean)
+            .join(", ");
+        }
+        if (!itemDesc && b.note) {
+          itemDesc = b.note;
+        }
+
+        inflow.push({
+          id: b.id,
+          source: "customer_bill",
+          date: b.date,
+          billNo: b.bill_no || "—",
+          party: b.customer_name || "Unknown Customer",
+          phone: b.customer_mobile || "",
+          transType,
+          shortType,
+          saleAmount,
+          dueAmount,
+          advanceAmount,
+          totalBill,
+          amount: payment,
+          dueAdvance: Number(b.due_advance || 0),
+          description: itemDesc || transType,
+          note: b.note || "",
+          entryBy: b.entry_by,
+          createdAt: b.created_at,
+        });
+      });
+    });
+
+    // Sort inflows and due bills by date descending (default UI order unchanged)
+    inflow.sort((a, b) => {
+      const dt = (b.date || "").localeCompare(a.date || "");
+      if (dt !== 0) return dt;
+      return Number(b.id) - Number(a.id);
+    });
+    dueBills.sort((a, b) => {
+      const dt = (b.date || "").localeCompare(a.date || "");
+      if (dt !== 0) return dt;
+      return Number(b.id) - Number(a.id);
     });
 
     // Process & classify cash outflows
@@ -201,6 +350,7 @@ export async function GET(req) {
       ok: true,
       inflow,
       outflow,
+      dueBills,
       openingSetting,
     });
   } catch (err) {
