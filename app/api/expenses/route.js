@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getExpenses, createExpense, updateExpense, deleteExpense } from "@/lib/db";
-import { isStealthCloaked } from "@/lib/serverAuth";
+import { isStealthCloaked, getAuthUser } from "@/lib/serverAuth";
 
 export async function GET(req) {
   try {
@@ -26,6 +26,7 @@ export async function POST(req) {
     if (!amount || amount <= 0) {
       return NextResponse.json({ error: "Enter a valid amount" }, { status: 400 });
     }
+    const actor = await getAuthUser(req);
     const saved = await createExpense({
       expense_date: b.expense_date,
       title,
@@ -41,6 +42,7 @@ export async function POST(req) {
       account_id: (b.account_id || "").trim() || null,
       client_type: (b.client_type || "").trim(),
       note: (b.note || "").trim(),
+      created_by: actor?.username || "Admin",
     });
     return NextResponse.json({ ok: true, id: saved.id, linked_entry_id: saved.linked_entry_id, account_id: saved.account_id });
   } catch (err) {
@@ -84,8 +86,9 @@ export async function DELETE(req) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
     if (!id) return NextResponse.json({ error: "ID is required" }, { status: 400 });
+    const actor = await getAuthUser(req);
     const permanent = searchParams.get("permanent") === "true";
-    await deleteExpense(id, permanent);
+    await deleteExpense(id, permanent, actor?.username || "Admin");
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });

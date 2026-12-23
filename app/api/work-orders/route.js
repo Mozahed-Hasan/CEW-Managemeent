@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isStealthCloaked } from "@/lib/serverAuth";
+import { isStealthCloaked, getAuthUser } from "@/lib/serverAuth";
 import {
   getWorkOrders,
   getWorkOrderById,
@@ -75,7 +75,11 @@ export async function POST(req) {
       return NextResponse.json({ error: "Customer name is required" }, { status: 400 });
     }
 
-    const res = await createWorkOrder(body);
+    const actor = await getAuthUser(req);
+    const res = await createWorkOrder({
+      ...body,
+      created_by: actor?.username || "Admin",
+    });
     return NextResponse.json({ ok: true, ...res });
   } catch (err) {
     console.error("POST /api/work-orders error:", err);

@@ -1,6 +1,6 @@
 export const metadata = {
-  title: "Quotation Generator | Management Portal",
-  description: "Create and download professional PDF quotations with custom columns and rows.",
+  title: "Quotation & Bill Generator | Management Portal",
+  description: "Create and download professional PDF quotations and bills with custom columns and rows.",
 };
 
 export default function QuotationLayout({ children }) {

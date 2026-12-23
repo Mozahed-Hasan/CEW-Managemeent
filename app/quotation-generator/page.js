@@ -35,6 +35,7 @@ const getSeq = (key) => readSeq()[key] || 0;
 const autoNo = (dateStr) => (dateStr ? `CEW-${ymd(dateStr)}-${getSeq(ymd(dateStr)) + 1}` : "");
 
 export default function Home() {
+  const [docType, setDocType] = useState("quotation"); // "quotation" | "bill"
   const [quote, setQuote] = useState({ no: "", date: "" });
   const [noEdited, setNoEdited] = useState(false);
   const [client, setClient] = useState({ name: "", company: "", phone: "", email: "", address: "", customText: "" });
@@ -95,10 +96,19 @@ export default function Home() {
     });
   }, []);
 
-  const autoTotal = rows.reduce((s, r) => {
-    const v = parseFloat(String(r[r.length - 1] ?? "").replace(/,/g, ""));
+  const subTotalColIdx = (() => {
+    const idx = columns.findIndex((x) => {
+      const n = String(x || "").trim().toLowerCase();
+      return n.includes("sub-total") || n === "total" || n.includes("amount");
+    });
+    return idx >= 0 ? idx : columns.length - 1;
+  })();
+
+  const autoTotalRaw = rows.reduce((s, r) => {
+    const v = parseFloat(String(r[subTotalColIdx] ?? "").replace(/,/g, ""));
     return s + (isNaN(v) ? 0 : v);
   }, 0);
+  const autoTotal = Math.round(autoTotalRaw * 100) / 100;
   const total = totalInput ?? (autoTotal ? String(autoTotal) : "");
 
   const setC = (k) => (e) => setClient({ ...client, [k]: e.target.value });
@@ -255,14 +265,28 @@ export default function Home() {
     setPdfUploadLoading(true);
     try {
       const data = await extractQuotationFromPdf(file);
+      setDocType(data.docType === "bill" ? "bill" : "quotation");
       if (data.quote) {
         setQuote(data.quote);
         setNoEdited(true);
       }
       if (data.client) setClient(data.client);
-      if (Array.isArray(data.columns) && data.columns.length > 0) setColumns(data.columns);
-      if (Array.isArray(data.rows) && data.rows.length > 0) setRows(data.rows);
-      if (data.total !== undefined && data.total !== null) setTotalInput(data.total);
+      const loadedCols = Array.isArray(data.columns) && data.columns.length > 0 ? data.columns : columns;
+      const loadedRows = Array.isArray(data.rows) && data.rows.length > 0 ? data.rows : rows;
+      if (Array.isArray(data.columns) && data.columns.length > 0) setColumns(loadedCols);
+      if (Array.isArray(data.rows) && data.rows.length > 0) setRows(loadedRows);
+      const subIdx = loadedCols.findIndex((x) => String(x || "").trim().toLowerCase().includes("sub-total") || String(x || "").trim().toLowerCase() === "total");
+      const targetIdx = subIdx >= 0 ? subIdx : loadedCols.length - 1;
+      const computedSum = Math.round(loadedRows.reduce((s, r) => {
+        const v = parseFloat(String(r[targetIdx] ?? "").replace(/,/g, ""));
+        return s + (isNaN(v) ? 0 : v);
+      }, 0) * 100) / 100;
+      const loadedNum = parseFloat(String(data.total ?? "").replace(/,/g, ""));
+      if (data.total === undefined || data.total === null || data.total === "" || (!isNaN(loadedNum) && Math.abs(loadedNum - computedSum) < 0.01)) {
+        setTotalInput(null);
+      } else {
+        setTotalInput(String(data.total));
+      }
       if (Array.isArray(data.nbs)) setNbs(data.nbs);
       if (data.regards) setRegards(data.regards);
 
@@ -276,6 +300,7 @@ export default function Home() {
   };
 
   const resetToNewQuotation = () => {
+    setDocType("quotation");
     setEditingLoadedPdfName(null);
     setEditingSavedId(null);
     setSaveNotice(null);
@@ -308,7 +333,7 @@ export default function Home() {
     }
     setSaving(true);
     try {
-      const payload = { quote, client, columns, rows, total, nbs, regards };
+      const payload = { docType, quote, client, columns, rows, total, nbs, regards };
       const url = editingSavedId ? `/api/quotations/${editingSavedId}` : "/api/quotations";
       const method = editingSavedId ? "PUT" : "POST";
       const res = await fetch(url, {
@@ -344,6 +369,7 @@ export default function Home() {
 
   const handleLoadSavedForEdit = (q) => {
     const p = q?.payload || {};
+    setDocType(p.docType === "bill" ? "bill" : "quotation");
     if (p.quote) {
       setQuote(p.quote);
       setNoEdited(true);
@@ -352,9 +378,22 @@ export default function Home() {
       setNoEdited(true);
     }
     if (p.client) setClient(p.client);
-    if (Array.isArray(p.columns) && p.columns.length > 0) setColumns(p.columns);
-    if (Array.isArray(p.rows) && p.rows.length > 0) setRows(p.rows);
-    setTotalInput(p.total !== undefined && p.total !== null ? p.total : null);
+    const loadedCols = Array.isArray(p.columns) && p.columns.length > 0 ? p.columns : columns;
+    const loadedRows = Array.isArray(p.rows) && p.rows.length > 0 ? p.rows : rows;
+    if (Array.isArray(p.columns) && p.columns.length > 0) setColumns(loadedCols);
+    if (Array.isArray(p.rows) && p.rows.length > 0) setRows(loadedRows);
+    const subIdx = loadedCols.findIndex((x) => String(x || "").trim().toLowerCase().includes("sub-total") || String(x || "").trim().toLowerCase() === "total");
+    const targetIdx = subIdx >= 0 ? subIdx : loadedCols.length - 1;
+    const computedSum = Math.round(loadedRows.reduce((s, r) => {
+      const v = parseFloat(String(r[targetIdx] ?? "").replace(/,/g, ""));
+      return s + (isNaN(v) ? 0 : v);
+    }, 0) * 100) / 100;
+    const loadedNum = parseFloat(String(p.total ?? "").replace(/,/g, ""));
+    if (p.total === undefined || p.total === null || p.total === "" || (!isNaN(loadedNum) && Math.abs(loadedNum - computedSum) < 0.01)) {
+      setTotalInput(null);
+    } else {
+      setTotalInput(String(p.total));
+    }
     if (Array.isArray(p.nbs)) setNbs(p.nbs);
     if (p.regards !== undefined) setRegards(p.regards);
     setEditingSavedId(q.id);
@@ -369,6 +408,7 @@ export default function Home() {
     try {
       const p = q?.payload || {};
       await generatePdf({
+        docType: p.docType === "bill" ? "bill" : "quotation",
         quote: p.quote || { no: q.quote_no, date: q.quote_date },
         client: p.client || { name: q.customer_name, company: q.company, phone: q.phone },
         columns: p.columns || ["SL No.", "Product Description", "Qty", "Unit", "Rate", "Sub-Total"],
@@ -420,7 +460,7 @@ export default function Home() {
     e.preventDefault();
     setBusy(true);
     try {
-      await generatePdf({ quote, client, columns, rows, total, nbs, regards });
+      await generatePdf({ docType, quote, client, columns, rows, total, nbs, regards });
       // Auto-save/update quotation data in database
       const wasEditingSaved = Boolean(editingSavedId);
       await saveQuotationToDb(true);
@@ -466,10 +506,10 @@ export default function Home() {
         <div className="flex items-center gap-3">
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-brand-600 sm:text-3xl">
-              Quotation Generator
+              Quotation &amp; Bill Generator
             </h1>
             <p className="mt-0.5 text-[11px] text-slate-500 sm:text-sm">
-              Professional Quotation &amp; Estimate Creator
+              Professional Quotation &amp; Bill Creator
             </p>
           </div>
         </div>
@@ -534,7 +574,7 @@ export default function Home() {
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
-            {editingSavedId ? "Edit Quotation" : "Create Quotation"}
+            {editingSavedId ? (docType === "bill" ? "Edit Bill" : "Edit Quotation") : (docType === "bill" ? "Create Bill" : "Create Quotation")}
           </button>
           <button
             type="button"
@@ -545,7 +585,7 @@ export default function Home() {
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
-            <span>Saved Quotations</span>
+            <span>Saved History</span>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
                 activeTab === "saved" ? "bg-white/20 text-white" : "bg-slate-200 text-slate-700"
@@ -583,7 +623,7 @@ export default function Home() {
         <section className="card">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-800">Saved Quotations</h2>
+              <h2 className="text-base sm:text-lg font-bold text-slate-800">Saved Quotations &amp; Bills</h2>
               <p className="text-xs text-slate-500">
                 Stored as structured data in the database. PDFs are generated on-the-fly when you click Download.
               </p>
@@ -631,7 +671,18 @@ export default function Home() {
                   {filteredSavedList.map((q, idx) => (
                     <tr key={q.id} className="hover:bg-slate-50/80 transition">
                       <td className="py-2.5 px-3 text-slate-500">{idx + 1}</td>
-                      <td className="py-2.5 px-3 font-mono font-semibold text-brand-700 whitespace-nowrap">{q.quote_no}</td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-brand-700 whitespace-nowrap">
+                        <div>{q.quote_no}</div>
+                        <span
+                          className={`inline-block mt-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            q.payload?.docType === "bill"
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-blue-100 text-blue-700"
+                          }`}
+                        >
+                          {q.payload?.docType === "bill" ? "Bill" : "Quotation"}
+                        </span>
+                      </td>
                       <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">{q.quote_date}</td>
                       <td className="py-2.5 px-3">
                         <div className="font-semibold text-slate-800">{q.customer_name || "—"}</div>
@@ -708,10 +759,34 @@ export default function Home() {
 
       <form onSubmit={submit} className="space-y-4 sm:space-y-6" autoComplete="off">
         <section className="card">
-          <h2 className="mb-3 sm:mb-4 text-base sm:text-lg font-semibold text-slate-800">Quotation Details</h2>
+          <div className="mb-3 sm:mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base sm:text-lg font-semibold text-slate-800">
+              {docType === "bill" ? "Bill Details" : "Quotation Details"}
+            </h2>
+            <div className="inline-flex rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setDocType("quotation")}
+                className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
+                  docType === "quotation" ? "bg-brand-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Quotation
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocType("bill")}
+                className={`rounded-md px-3 py-1.5 text-xs font-bold transition ${
+                  docType === "bill" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Bill / Invoice
+              </button>
+            </div>
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="label" htmlFor="quoteNo">Quotation No (auto)</label>
+              <label className="label" htmlFor="quoteNo">{docType === "bill" ? "Bill No (auto)" : "Quotation No (auto)"}</label>
               <input id="quoteNo" className="input" value={quote.no}
                 onChange={(e) => {
                   const v = e.target.value;
@@ -1237,9 +1312,20 @@ export default function Home() {
 
         <section className="card">
           <h2 className="mb-3 sm:mb-4 text-base sm:text-lg font-semibold text-slate-800">Total</h2>
-          <label className="label" htmlFor="total">Total Amount (Taka) — auto-sums the last column, editable</label>
-          <input id="total" type="number" min="0" className="input" value={total}
-            onChange={(e) => setTotalInput(e.target.value)} />
+          <div className="flex items-center justify-between gap-2">
+            <label className="label" htmlFor="total">Total Amount (Taka) — auto-sums Sub-Total, editable</label>
+            {totalInput !== null && (
+              <button
+                type="button"
+                onClick={() => setTotalInput(null)}
+                className="text-xs font-semibold text-brand-600 hover:underline"
+              >
+                Reset to Auto-Sum
+              </button>
+            )}
+          </div>
+          <input id="total" type="number" min="0" step="any" className="input" value={total}
+            onChange={(e) => setTotalInput(e.target.value === "" ? null : e.target.value)} />
           {Number(total) > 0 && (
             <p className="mt-2 rounded-lg bg-brand-50 px-3 py-2 text-xs sm:text-sm font-medium text-brand-700">
               In words: {takaInWords(total)}
@@ -1288,7 +1374,7 @@ export default function Home() {
             disabled={saving || busy}
             className="btn btn-ghost w-full py-3.5 text-base border border-brand-300 bg-white text-brand-700 hover:bg-brand-50 shadow-sm disabled:opacity-60"
           >
-            {saving ? "Saving..." : editingSavedId ? "Update Saved Quotation" : "Save Quotation"}
+            {saving ? "Saving..." : editingSavedId ? (docType === "bill" ? "Update Saved Bill" : "Update Saved Quotation") : (docType === "bill" ? "Save Bill" : "Save Quotation")}
           </button>
           <button
             type="submit"

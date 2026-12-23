@@ -292,6 +292,24 @@ export default function ExpensesPage() {
 
   // Expense Accounts & Ledgers (Top Sheet) States
   const [expenseAccounts, setExpenseAccounts] = useState([]);
+  const [customCategories, setCustomCategories] = useState([]);
+  const [addingCatOpen, setAddingCatOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatBusy, setNewCatBusy] = useState(false);
+
+  // Monthly Recurring Bills States
+  const [recurringBills, setRecurringBills] = useState([]);
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [editingRecurring, setEditingRecurring] = useState(null);
+  const [recurringBusy, setRecurringBusy] = useState(false);
+  const [payingRecurring, setPayingRecurring] = useState(null);
+  const [payRecurringForm, setPayRecurringForm] = useState({
+    expense_date: today(),
+    amount: "",
+    payment_method: "Cash",
+    note: "",
+  });
+  const [payRecurringBusy, setPayRecurringBusy] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState(null);
   const [syncAccount, setSyncAccount] = useState(false);
   const [recordsTab, setRecordsTab] = useState("records"); // 'records' | 'accounts'
@@ -403,7 +421,217 @@ export default function ExpensesPage() {
     }
     loadSalesBills();
     loadAccounts();
+    loadCustomCategories();
+    loadRecurringBills();
   }
+
+  async function loadRecurringBills() {
+    try {
+      const res = await fetch("/api/recurring-bills", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setRecurringBills(Array.isArray(data.bills) ? data.bills : []);
+      }
+    } catch (e) {
+      console.error("Failed to load recurring bills", e);
+    }
+  }
+
+  const recurringWithStatus = useMemo(() => {
+    const t = today();
+    const curMonth = t.slice(0, 7);
+    const curDay = Number(t.slice(8, 10)) || 1;
+    return (recurringBills || []).map((b) => {
+      const isPaid = b.last_paid_month === curMonth;
+      const dueDay = Number(b.due_day) || 10;
+      const remindDays = Number(b.remind_days ?? 5);
+      const daysLeft = dueDay - curDay;
+      const isOverdue = !isPaid && daysLeft < 0;
+      const isWarning = !isPaid && daysLeft >= 0 && daysLeft <= remindDays;
+      return { ...b, isPaid, daysLeft, isOverdue, isWarning, curMonth };
+    });
+  }, [recurringBills]);
+
+  const dueWarningBills = useMemo(
+    () => recurringWithStatus.filter((b) => b.isOverdue || b.isWarning),
+    [recurringWithStatus]
+  );
+
+  function openCreateRecurringModal() {
+    setEditingRecurring({
+      id: null,
+      title: "",
+      category: "General",
+      estimated_amount: "",
+      payment_method: "Cash",
+      paid_to: "",
+      due_day: 10,
+      remind_days: 5,
+      note: "",
+    });
+    setRecurringModalOpen(true);
+  }
+
+  function openEditRecurringModal(b) {
+    setEditingRecurring({
+      id: b.id,
+      title: b.title || "",
+      category: b.category || "General",
+      estimated_amount: b.estimated_amount || "",
+      payment_method: b.payment_method || "Cash",
+      paid_to: b.paid_to || "",
+      due_day: b.due_day || 10,
+      remind_days: b.remind_days ?? 5,
+      note: b.note || "",
+    });
+    setRecurringModalOpen(true);
+  }
+
+  async function handleSaveRecurring(e) {
+    e.preventDefault();
+    if (!editingRecurring?.title?.trim()) return;
+    setRecurringBusy(true);
+    try {
+      const res = await fetch("/api/recurring-bills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: editingRecurring.id ? "update" : "create",
+          ...editingRecurring,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setRecurringModalOpen(false);
+        await loadRecurringBills();
+      } else {
+        alert(data.error || "Failed to save monthly bill");
+      }
+    } catch (err) {
+      alert("Network error while saving monthly bill");
+    } finally {
+      setRecurringBusy(false);
+    }
+  }
+
+  async function handleDeleteRecurring(b) {
+    if (!confirm(`Remove "${b.title}" from Monthly Bills?`)) return;
+    try {
+      const res = await fetch(`/api/recurring-bills?id=${b.id}`, { method: "DELETE" });
+      if (res.ok) {
+        await loadRecurringBills();
+      }
+    } catch (err) {
+      alert("Failed to remove monthly bill");
+    }
+  }
+
+  function openPayRecurringModal(b) {
+    setPayingRecurring(b);
+    setPayRecurringForm({
+      expense_date: today(),
+      amount: b.estimated_amount > 0 ? String(b.estimated_amount) : "",
+      payment_method: b.payment_method || "Cash",
+      note: b.note || `Monthly Bill (${today().slice(0, 7)})`,
+    });
+  }
+
+  async function handleConfirmPayRecurring(e) {
+    e.preventDefault();
+    if (!payingRecurring) return;
+    const amt = Number(payRecurringForm.amount);
+    if (!amt || amt <= 0) {
+      alert("Enter a valid payment amount");
+      return;
+    }
+    setPayRecurringBusy(true);
+    try {
+      const res = await fetch("/api/recurring-bills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "pay",
+          id: payingRecurring.id,
+          expense_date: payRecurringForm.expense_date,
+          amount: amt,
+          payment_method: payRecurringForm.payment_method,
+          note: payRecurringForm.note,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setPayingRecurring(null);
+        await Promise.all([loadRecurringBills(), loadExpenses()]);
+      } else {
+        alert(data.error || "Failed to pay monthly bill");
+      }
+    } catch (err) {
+      alert("Network error while paying monthly bill");
+    } finally {
+      setPayRecurringBusy(false);
+    }
+  }
+
+  async function loadCustomCategories() {
+    try {
+      const res = await fetch("/api/expense-categories");
+      if (res.ok) {
+        const data = await res.json();
+        setCustomCategories(Array.isArray(data.categories) ? data.categories : []);
+      }
+    } catch (e) {
+      console.error("Failed to load custom categories", e);
+    }
+  }
+
+  async function handleSaveNewCategory(applyTo = "create") {
+    const clean = newCatName.trim();
+    if (!clean) return;
+    setNewCatBusy(true);
+    try {
+      const res = await fetch("/api/expense-categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: clean }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setCustomCategories(data.categories || []);
+        if (applyTo === "edit" && editModalData) {
+          handleEditModalCategoryChange(clean);
+        } else {
+          handleCategoryChange(clean);
+        }
+        setNewCatName("");
+        setAddingCatOpen(false);
+      } else {
+        alert(data.error || "Failed to save category");
+      }
+    } catch (err) {
+      alert("Network error while saving category");
+    } finally {
+      setNewCatBusy(false);
+    }
+  }
+
+  const allCategories = useMemo(() => {
+    const seen = new Set(CATEGORIES.map((c) => c.toLowerCase()));
+    const merged = [...CATEGORIES];
+    for (const c of customCategories) {
+      if (c && !seen.has(c.toLowerCase())) {
+        seen.add(c.toLowerCase());
+        merged.push(c);
+      }
+    }
+    for (const x of expenses) {
+      const c = (x.category || "").trim();
+      if (c && !seen.has(c.toLowerCase())) {
+        seen.add(c.toLowerCase());
+        merged.push(c);
+      }
+    }
+    return merged;
+  }, [customCategories, expenses]);
 
   async function loadAccounts() {
     try {
@@ -2879,11 +3107,64 @@ export default function ExpensesPage() {
                 onChange={(e) => setForm({ ...form, title: e.target.value })} />
             </div>
             <div className="be-field-group">
-              <label htmlFor="ex-cat">Category</label>
-              <select id="ex-cat" className="be-input" value={form.category}
-                onChange={(e) => handleCategoryChange(e.target.value)}>
-                {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-              </select>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <label htmlFor="ex-cat">Category</label>
+                <button
+                  type="button"
+                  onClick={() => setAddingCatOpen((v) => !v)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    color: "#2563eb",
+                    fontSize: "0.74rem",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  {addingCatOpen ? "Cancel" : "+ New Category"}
+                </button>
+              </div>
+              {addingCatOpen ? (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    type="text"
+                    className="be-input"
+                    placeholder="New category name..."
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSaveNewCategory("create");
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={newCatBusy || !newCatName.trim()}
+                    onClick={() => handleSaveNewCategory("create")}
+                    style={{
+                      padding: "0 12px",
+                      borderRadius: 8,
+                      border: "none",
+                      background: "#2563eb",
+                      color: "#fff",
+                      fontWeight: 700,
+                      fontSize: "0.78rem",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {newCatBusy ? "..." : "Add"}
+                  </button>
+                </div>
+              ) : (
+                <select id="ex-cat" className="be-input" value={form.category}
+                  onChange={(e) => handleCategoryChange(e.target.value)}>
+                  {allCategories.map((c) => <option key={c}>{c}</option>)}
+                </select>
+              )}
             </div>
             <div className="be-field-group">
               <label htmlFor="ex-amount">Amount (৳) <span className="req">*</span></label>
@@ -3388,6 +3669,80 @@ export default function ExpensesPage() {
         </form>
       </section>
 
+      {/* Monthly Bills Due Reminder Banner */}
+      {dueWarningBills.length > 0 && (
+        <div
+          style={{
+            marginBottom: 14,
+            background: "#fffbeb",
+            border: "1.5px solid #f59e0b",
+            borderRadius: 12,
+            padding: "12px 16px",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 800, fontSize: "0.9rem", color: "#92400e" }}>
+              Monthly Fixed Bills Due Reminder ({dueWarningBills.length})
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+              {dueWarningBills.map((b) => (
+                <div
+                  key={b.id}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                    background: b.isOverdue ? "#fef2f2" : "#ffffff",
+                    border: `1px solid ${b.isOverdue ? "#fca5a5" : "#fcd34d"}`,
+                    borderRadius: 8,
+                    padding: "5px 10px",
+                    fontSize: "0.8rem",
+                  }}
+                >
+                  <span style={{ fontWeight: 700, color: "#0f172a" }}>{b.title}</span>
+                  <span style={{ fontWeight: 700, color: b.isOverdue ? "#dc2626" : "#b45309", fontSize: "0.74rem" }}>
+                    {b.isOverdue
+                      ? `Overdue (${b.due_day}th)`
+                      : b.daysLeft === 0
+                      ? "Due Today!"
+                      : `${b.daysLeft}d left (${b.due_day}th)`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openPayRecurringModal(b)}
+                    style={{
+                      padding: "2px 8px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: b.isOverdue ? "#dc2626" : "#d97706",
+                      color: "#fff",
+                      fontSize: "0.72rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Pay Now
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRecordsTab("monthly")}
+            className="be-nav-btn"
+            style={{ fontSize: "0.78rem", whiteSpace: "nowrap" }}
+          >
+            View All Monthly Bills
+          </button>
+        </div>
+      )}
+
       {/* Records & Expense Accounts Top Sheet */}
       <section className="be-card">
         <div className="be-card-header" style={{ alignItems: "center" }}>
@@ -3428,9 +3783,53 @@ export default function ExpensesPage() {
                 {expenseAccounts.length}
               </span>
             </button>
+            <button
+              type="button"
+              className={`be-duration-btn ${recordsTab === "monthly" ? "active" : ""}`}
+              onClick={() => setRecordsTab("monthly")}
+              style={{
+                padding: "6px 14px",
+                fontSize: "0.88rem",
+                fontWeight: 700,
+                borderRadius: 8,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              Monthly Fixed Bills
+              <span
+                style={{
+                  background:
+                    dueWarningBills.length > 0
+                      ? "#dc2626"
+                      : recordsTab === "monthly"
+                      ? "rgba(255,255,255,0.25)"
+                      : "#64748b",
+                  color: "#fff",
+                  borderRadius: 99,
+                  padding: "1px 7px",
+                  fontSize: "0.72rem",
+                  fontWeight: 700,
+                }}
+              >
+                {dueWarningBills.length > 0 ? `${dueWarningBills.length} Due` : recurringBills.length}
+              </span>
+            </button>
           </div>
 
-          {recordsTab === "records" ? (
+          {recordsTab === "monthly" ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <button
+                type="button"
+                className="be-btn-primary"
+                onClick={openCreateRecurringModal}
+                style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "7px 14px", fontSize: "0.82rem" }}
+              >
+                <PlusIcon size={14} /> Add Monthly Bill
+              </button>
+            </div>
+          ) : recordsTab === "records" ? (
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -3578,7 +3977,133 @@ export default function ExpensesPage() {
           )}
         </div>
 
-        {recordsTab === "records" ? (
+        {recordsTab === "monthly" ? (
+          <div style={{ paddingTop: 10 }}>
+            <p style={{ fontSize: "0.82rem", color: "#64748b", margin: "0 0 12px" }}>
+              Recurring monthly bills (Electricity, Internet, VAT, Rent). Warnings appear automatically before the due day and clear as soon as you pay for the current month.
+            </p>
+            <div className="be-table-wrap">
+              <table className="be-table">
+                <thead>
+                  <tr>
+                    <th>Bill Name</th>
+                    <th>Category</th>
+                    <th style={{ textAlign: "center" }}>Due Day</th>
+                    <th style={{ textAlign: "right" }}>Est. Amount</th>
+                    <th style={{ textAlign: "center" }}>This Month Status</th>
+                    <th>Last Paid</th>
+                    <th style={{ textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recurringWithStatus.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: "center", padding: 28, color: "#64748b" }}>
+                        No monthly bills added yet. Click &quot;+ Add Monthly Bill&quot; to set up Electricity, Internet, VAT, etc.
+                      </td>
+                    </tr>
+                  ) : (
+                    recurringWithStatus.map((b) => (
+                      <tr key={b.id} style={b.isOverdue ? { background: "#fef2f2" } : b.isWarning ? { background: "#fffbeb" } : undefined}>
+                        <td>
+                          <div style={{ fontWeight: 700, color: "#0f172a" }}>{b.title}</div>
+                          {b.paid_to && <div style={{ fontSize: "0.74rem", color: "#64748b" }}>To: {b.paid_to}</div>}
+                        </td>
+                        <td>
+                          <span className="ex-cat-tag">{b.category}</span>
+                        </td>
+                        <td style={{ textAlign: "center", fontWeight: 700 }}>
+                          {b.due_day}th of month
+                          <div style={{ fontSize: "0.7rem", color: "#64748b", fontWeight: 500 }}>
+                            Remind {b.remind_days}d before
+                          </div>
+                        </td>
+                        <td style={{ textAlign: "right", fontWeight: 700 }}>
+                          {b.estimated_amount > 0 ? `৳ ${fmt(b.estimated_amount)}` : "—"}
+                        </td>
+                        <td style={{ textAlign: "center" }}>
+                          {b.isPaid ? (
+                            <span style={{ display: "inline-block", background: "#dcfce7", color: "#15803d", fontWeight: 800, fontSize: "0.75rem", padding: "3px 9px", borderRadius: 99 }}>
+                              Paid ({b.curMonth})
+                            </span>
+                          ) : b.isOverdue ? (
+                            <span style={{ display: "inline-block", background: "#fee2e2", color: "#dc2626", fontWeight: 800, fontSize: "0.75rem", padding: "3px 9px", borderRadius: 99 }}>
+                              Overdue ({Math.abs(b.daysLeft)}d late)
+                            </span>
+                          ) : b.isWarning ? (
+                            <span style={{ display: "inline-block", background: "#fef3c7", color: "#b45309", fontWeight: 800, fontSize: "0.75rem", padding: "3px 9px", borderRadius: 99 }}>
+                              {b.daysLeft === 0 ? "Due Today!" : `Due in ${b.daysLeft} days`}
+                            </span>
+                          ) : (
+                            <span style={{ display: "inline-block", background: "#f1f5f9", color: "#475569", fontWeight: 700, fontSize: "0.75rem", padding: "3px 9px", borderRadius: 99 }}>
+                              Upcoming ({b.daysLeft}d)
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ fontSize: "0.78rem", color: "#475569" }}>
+                          {b.last_paid_date ? (
+                            <>
+                              <div>{b.last_paid_date}</div>
+                              {b.last_paid_amount ? <div style={{ fontWeight: 700 }}>৳ {fmt(b.last_paid_amount)}</div> : null}
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          <div style={{ display: "inline-flex", gap: 6 }}>
+                            {!b.isPaid && (
+                              <button
+                                type="button"
+                                onClick={() => openPayRecurringModal(b)}
+                                style={{
+                                  padding: "4px 10px",
+                                  borderRadius: 6,
+                                  border: "none",
+                                  background: "#059669",
+                                  color: "#fff",
+                                  fontSize: "0.75rem",
+                                  fontWeight: 700,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Pay Now
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditRecurringModal(b)}
+                              className="be-nav-btn"
+                              style={{ padding: "4px 8px", fontSize: "0.74rem" }}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRecurring(b)}
+                              style={{
+                                padding: "4px 8px",
+                                borderRadius: 6,
+                                border: "1px solid #fecaca",
+                                background: "#fef2f2",
+                                color: "#dc2626",
+                                fontSize: "0.74rem",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : recordsTab === "records" ? (
           <>
             <div className="ex-period-bar">
           <div className="be-duration-group">
@@ -3643,7 +4168,7 @@ export default function ExpensesPage() {
             onChange={(e) => setSearch(e.target.value)} />
           <select className="be-input" value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
             <option value="all">All Categories</option>
-            {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+            {allCategories.map((c) => <option key={c}>{c}</option>)}
           </select>
           {(catFilter === "Salary" || catFilter === "Overtime") && (
             <>
@@ -5091,7 +5616,7 @@ export default function ExpensesPage() {
                         value={editModalData.category}
                         onChange={(e) => handleEditModalCategoryChange(e.target.value)}
                       >
-                        {CATEGORIES.map((c) => (
+                        {allCategories.map((c) => (
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
@@ -5691,6 +6216,209 @@ export default function ExpensesPage() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+      {/* Add/Edit Monthly Bill Modal */}
+      {recurringModalOpen && editingRecurring && (
+        <div
+          onClick={() => !recurringBusy && setRecurringModalOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ background: "#fff", borderRadius: 14, width: "100%", maxWidth: 480, padding: 22, boxShadow: "0 20px 50px rgba(15,23,42,0.25)" }}
+          >
+            <h3 style={{ margin: "0 0 14px", fontSize: "1.05rem", fontWeight: 800 }}>
+              {editingRecurring.id ? "Edit Monthly Bill" : "Add Monthly Fixed Bill"}
+            </h3>
+            <form onSubmit={handleSaveRecurring}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+                <div className="be-field-group">
+                  <label>Bill Name *</label>
+                  <input
+                    className="be-input"
+                    required
+                    placeholder="e.g. Electricity Bill"
+                    value={editingRecurring.title}
+                    onChange={(e) => setEditingRecurring({ ...editingRecurring, title: e.target.value })}
+                  />
+                </div>
+                <div className="be-field-group">
+                  <label>Category</label>
+                  <select
+                    className="be-input"
+                    value={editingRecurring.category}
+                    onChange={(e) => setEditingRecurring({ ...editingRecurring, category: e.target.value })}
+                  >
+                    {allCategories.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+                <div className="be-field-group">
+                  <label>Est. Amount (৳)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    className="be-input"
+                    placeholder="0"
+                    value={editingRecurring.estimated_amount}
+                    onChange={(e) => setEditingRecurring({ ...editingRecurring, estimated_amount: e.target.value })}
+                  />
+                </div>
+                <div className="be-field-group">
+                  <label>Payment Method</label>
+                  <select
+                    className="be-input"
+                    value={editingRecurring.payment_method}
+                    onChange={(e) => setEditingRecurring({ ...editingRecurring, payment_method: e.target.value })}
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="Bank">Bank</option>
+                    <option value="bKash">bKash</option>
+                    <option value="Nagad">Nagad</option>
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+                <div className="be-field-group">
+                  <label>Due Day of Month (1-31) *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    required
+                    className="be-input"
+                    value={editingRecurring.due_day}
+                    onChange={(e) => setEditingRecurring({ ...editingRecurring, due_day: e.target.value })}
+                  />
+                </div>
+                <div className="be-field-group">
+                  <label>Warn Days Before</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="30"
+                    className="be-input"
+                    value={editingRecurring.remind_days}
+                    onChange={(e) => setEditingRecurring({ ...editingRecurring, remind_days: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="be-field-group" style={{ marginBottom: 14 }}>
+                <label>Paid To / Provider (Optional)</label>
+                <input
+                  className="be-input"
+                  placeholder="e.g. DESCO / ISP Name"
+                  value={editingRecurring.paid_to}
+                  onChange={(e) => setEditingRecurring({ ...editingRecurring, paid_to: e.target.value })}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="be-nav-btn" onClick={() => setRecurringModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={recurringBusy} className="be-btn-primary">
+                  {recurringBusy ? "Saving..." : "Save Monthly Bill"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Pay Monthly Bill Modal */}
+      {payingRecurring && (
+        <div
+          onClick={() => !payRecurringBusy && setPayingRecurring(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ background: "#fff", borderRadius: 14, width: "100%", maxWidth: 420, padding: 22, boxShadow: "0 20px 50px rgba(15,23,42,0.25)" }}
+          >
+            <h3 style={{ margin: "0 0 6px", fontSize: "1.05rem", fontWeight: 800 }}>
+              Pay Monthly Bill: {payingRecurring.title}
+            </h3>
+            <p style={{ margin: "0 0 14px", fontSize: "0.8rem", color: "#64748b" }}>
+              This will record the expense in Expenses &amp; Cash Book and clear this month&apos;s warning.
+            </p>
+            <form onSubmit={handleConfirmPayRecurring}>
+              <div className="be-field-group" style={{ marginBottom: 10 }}>
+                <label>Payment Date *</label>
+                <input
+                  type="date"
+                  required
+                  className="be-input"
+                  value={payRecurringForm.expense_date}
+                  onChange={(e) => setPayRecurringForm({ ...payRecurringForm, expense_date: e.target.value })}
+                />
+              </div>
+              <div className="be-field-group" style={{ marginBottom: 10 }}>
+                <label>Actual Bill Amount (৳) *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="1"
+                  required
+                  className="be-input"
+                  placeholder="Enter amount"
+                  value={payRecurringForm.amount}
+                  onChange={(e) => setPayRecurringForm({ ...payRecurringForm, amount: e.target.value })}
+                />
+              </div>
+              <div className="be-field-group" style={{ marginBottom: 10 }}>
+                <label>Payment Method</label>
+                <select
+                  className="be-input"
+                  value={payRecurringForm.payment_method}
+                  onChange={(e) => setPayRecurringForm({ ...payRecurringForm, payment_method: e.target.value })}
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="Bank">Bank</option>
+                  <option value="bKash">bKash</option>
+                  <option value="Nagad">Nagad</option>
+                </select>
+              </div>
+              <div className="be-field-group" style={{ marginBottom: 14 }}>
+                <label>Note</label>
+                <input
+                  className="be-input"
+                  value={payRecurringForm.note}
+                  onChange={(e) => setPayRecurringForm({ ...payRecurringForm, note: e.target.value })}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="be-nav-btn" onClick={() => setPayingRecurring(null)}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={payRecurringBusy} className="be-btn-primary" style={{ background: "#059669" }}>
+                  {payRecurringBusy ? "Paying..." : "Confirm & Record Expense"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

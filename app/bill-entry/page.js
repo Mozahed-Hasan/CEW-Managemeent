@@ -205,6 +205,55 @@ const today = () => {
 
 const ymd = (d) => (d || "").replace(/-/g, "");
 
+function computeEffectiveBillValues(b) {
+  const isCancelled = b?.status === "cancelled";
+  const totalBill = isCancelled ? 0 : Math.round((Number(b?.total_bill) || 0) * 100) / 100;
+  const payment = isCancelled
+    ? (b?.cancel_refund_mode === "keep_advance" ? Math.round((Number(b?.client_payment) || 0) * 100) / 100 : 0)
+    : Math.round((Number(b?.client_payment) || 0) * 100) / 100;
+
+  const discountVal = isCancelled ? 0 : Math.round((Number(b?.discount) || 0) * 100) / 100;
+  const itemsArr = Array.isArray(b?.items) ? b.items : [];
+  const itemsSum = itemsArr.reduce((s, it) => {
+    const hasQty = it?.quantity !== undefined && it?.quantity !== null && it?.quantity !== "";
+    const hasRate = it?.rate !== undefined && it?.rate !== null && it?.rate !== "";
+    const qty = hasQty ? Number(it.quantity) : 0;
+    const rate = hasRate ? Number(it.rate) : 0;
+    const rawSub = parseFloat(it?.subtotal) || 0;
+    const sub =
+      hasQty && hasRate && Number.isFinite(qty) && Number.isFinite(rate)
+        ? Math.round(qty * rate * 100) / 100
+        : Math.round(rawSub * 100) / 100;
+    return s + sub;
+  }, 0);
+
+  const grossBill = Math.round((itemsSum + (Number(b?.labour_charge) || 0) + (Number(b?.transport_cost) || 0)) * 100) / 100;
+  const settlementDiscount =
+    !isCancelled && !b?.is_opening_balance && discountVal > 0 && totalBill === 0
+      ? Math.max(0, Math.round((discountVal - grossBill) * 100) / 100)
+      : 0;
+
+  let net = isCancelled
+    ? -payment
+    : b?.is_opening_balance
+      ? Math.round((Number(b?.due_advance) || (totalBill - payment)) * 100) / 100
+      : Math.round((totalBill - settlementDiscount - payment) * 100) / 100;
+  if (Math.abs(net) < 0.005) net = 0;
+
+  return { isCancelled, totalBill, payment, discountVal, grossBill, settlementDiscount, net };
+}
+
+function getNormalizedCustKey(b) {
+  if (b?.customer_id && String(b.customer_id).trim()) {
+    return `ID:${String(b.customer_id).trim().toUpperCase()}`;
+  }
+  if (b?.customer_mobile && String(b.customer_mobile).trim()) {
+    const clean = String(b.customer_mobile).replace(/[^0-9]/g, "");
+    if (clean.length >= 6) return `MOB:${clean}`;
+  }
+  return `BILL:${b?.id}`;
+}
+
 // Generate Unique Customer ID: CID-MONTH-YEAR-5 Random Digits (e.g. CID-10-2026-48291)
 export function generateCustomerId(mobileOrDate, dateStr) {
   const d = dateStr || (mobileOrDate && String(mobileOrDate).includes("-") ? mobileOrDate : today());
@@ -709,6 +758,7 @@ export default function BillEntryPage() {
     if (rawMobile.length < 6) return [];
 
     return bills.filter((b) => {
+      if (b.status === "cancelled") return false;
       const bMobile = String(b.customer_mobile || "").replace(/[^0-9]/g, "");
       // Match by exact phone number
       if (bMobile && bMobile === rawMobile) return true;
@@ -716,7 +766,7 @@ export default function BillEntryPage() {
       if (
         form.customer_id &&
         b.customer_id &&
-        b.customer_id.toLowerCase() === form.customer_id.toLowerCase() &&
+        b.customer_id.trim().toLowerCase() === form.customer_id.trim().toLowerCase() &&
         (!bMobile || bMobile === rawMobile)
       ) {
         return true;
@@ -727,9 +777,19 @@ export default function BillEntryPage() {
 
   const customerPastStats = useMemo(() => {
     if (customerPastBills.length === 0) return null;
-    const totalBilled = customerPastBills.reduce((s, b) => s + (Number(b.total_bill) || 0), 0);
-    const totalPaid = customerPastBills.reduce((s, b) => s + (Number(b.client_payment) || 0), 0);
-    const netDue = customerPastBills.reduce((s, b) => s + (Number(b.due_advance) || 0), 0);
+    let totalBilled = 0;
+    let totalPaid = 0;
+    let netDue = 0;
+    customerPastBills.forEach((b) => {
+      const eff = computeEffectiveBillValues(b);
+      totalBilled += eff.totalBill;
+      totalPaid += eff.payment;
+      netDue += eff.net;
+    });
+    totalBilled = Math.round(totalBilled * 100) / 100;
+    totalPaid = Math.round(totalPaid * 100) / 100;
+    netDue = Math.round(netDue * 100) / 100;
+    if (Math.abs(netDue) < 0.005) netDue = 0;
 
     // Latest bill (last recorded entry)
     const sortedDesc = [...customerPastBills].sort((a, b) => {
@@ -767,11 +827,21 @@ export default function BillEntryPage() {
       (c) => c.customer_id && c.customer_id.toLowerCase() === cleanCid
     );
     const customerBills = bills.filter(
-      (b) => b.customer_id && b.customer_id.toLowerCase() === cleanCid
+      (b) => b.status !== "cancelled" && b.customer_id && b.customer_id.trim().toLowerCase() === cleanCid
     );
-    const totalBilled = customerBills.reduce((s, b) => s + (Number(b.total_bill) || 0), 0);
-    const totalPaid = customerBills.reduce((s, b) => s + (Number(b.client_payment) || 0), 0);
-    const netDue = customerBills.reduce((s, b) => s + (Number(b.due_advance) || 0), 0);
+    let totalBilled = 0;
+    let totalPaid = 0;
+    let netDue = 0;
+    customerBills.forEach((b) => {
+      const eff = computeEffectiveBillValues(b);
+      totalBilled += eff.totalBill;
+      totalPaid += eff.payment;
+      netDue += eff.net;
+    });
+    totalBilled = Math.round(totalBilled * 100) / 100;
+    totalPaid = Math.round(totalPaid * 100) / 100;
+    netDue = Math.round(netDue * 100) / 100;
+    if (Math.abs(netDue) < 0.005) netDue = 0;
 
     return {
       profile,
@@ -1727,19 +1797,10 @@ export default function BillEntryPage() {
   const billsWithBalance = useMemo(() => {
     if (!bills || bills.length === 0) return [];
 
-    const getCustKey = (b) => {
-      if (b.customer_id && b.customer_id.trim()) return `ID:${b.customer_id.trim()}`;
-      if (b.customer_mobile && b.customer_mobile.trim()) {
-        const clean = b.customer_mobile.replace(/[^0-9]/g, "");
-        if (clean.length >= 6) return `MOB:${clean}`;
-      }
-      return `BILL:${b.id}`;
-    };
-
-    // Group bills by customer
+    // Group bills by normalized customer key
     const customerBillsMap = new Map();
     bills.forEach((b) => {
-      const key = getCustKey(b);
+      const key = getNormalizedCustKey(b);
       if (!customerBillsMap.has(key)) {
         customerBillsMap.set(key, []);
       }
@@ -1764,26 +1825,8 @@ export default function BillEntryPage() {
       let running = 0;
       sorted.forEach((b) => {
         const prev = running;
-        const isCancelled = b.status === "cancelled";
-        const totalBill = isCancelled ? 0 : Math.round((Number(b.total_bill) || 0) * 100) / 100;
-        const payment = isCancelled
-          ? (b.cancel_refund_mode === "keep_advance" ? Math.round((Number(b.client_payment) || 0) * 100) / 100 : 0)
-          : Math.round((Number(b.client_payment) || 0) * 100) / 100;
-
-        const discountVal = isCancelled ? 0 : Math.round((Number(b.discount) || 0) * 100) / 100;
-        const itemsArr = Array.isArray(b.items) ? b.items : [];
-        const itemsSum = itemsArr.reduce((s, it) => s + (parseFloat(it?.subtotal) || 0), 0);
-        const grossBill = Math.round((itemsSum + (Number(b.labour_charge) || 0) + (Number(b.transport_cost) || 0)) * 100) / 100;
-        const settlementDiscount = (!isCancelled && !b.is_opening_balance && discountVal > 0 && totalBill === 0)
-          ? Math.max(0, Math.round((discountVal - grossBill) * 100) / 100)
-          : 0;
-
-        let net = isCancelled
-          ? -payment
-          : b.is_opening_balance
-            ? Math.round((Number(b.due_advance) || (totalBill - payment)) * 100) / 100
-            : Math.round((totalBill - settlementDiscount - payment) * 100) / 100;
-        if (Math.abs(net) < 0.005) net = 0;
+        const { isCancelled, totalBill, payment, settlementDiscount, net: effNet } = computeEffectiveBillValues(b);
+        let net = effNet;
 
         let dueThisBill = 0;
         let advanceThisBill = 0;
@@ -1872,12 +1915,13 @@ export default function BillEntryPage() {
   const customerIdGroups = useMemo(() => {
     const map = new Map();
 
-    // 1. From customers table
+    // 1. From customers table (normalized uppercase key)
     (customers || []).forEach((c) => {
       if (!c.customer_id) return;
-      const cid = c.customer_id;
-      if (!map.has(cid)) {
-        map.set(cid, {
+      const cid = c.customer_id.trim();
+      const mapKey = `ID:${cid.toUpperCase()}`;
+      if (!map.has(mapKey)) {
+        map.set(mapKey, {
           customerId: cid,
           primaryName: c.name || "Customer",
           allNames: new Set(c.name ? [c.name] : []),
@@ -1893,10 +1937,11 @@ export default function BillEntryPage() {
 
     // 2. From bills table (with calculated running balances)
     (billsWithBalance || []).forEach((b) => {
-      const cid = b.customer_id || (b.customer_mobile ? `M-${b.customer_mobile}` : `GUEST-${b.id}`);
-      if (!map.has(cid)) {
-        map.set(cid, {
-          customerId: cid,
+      const mapKey = getNormalizedCustKey(b);
+      const displayCid = (b.customer_id && b.customer_id.trim()) || (b.customer_mobile ? `M-${b.customer_mobile.trim()}` : `GUEST-${b.id}`);
+      if (!map.has(mapKey)) {
+        map.set(mapKey, {
+          customerId: displayCid,
           primaryName: b.customer_name || "Customer",
           allNames: new Set(),
           mobile: b.customer_mobile || "",
@@ -1907,14 +1952,15 @@ export default function BillEntryPage() {
           netDue: 0,
         });
       }
-      const entry = map.get(cid);
+      const entry = map.get(mapKey);
       if (b.customer_name) entry.allNames.add(b.customer_name);
       if (b.customer_mobile) entry.mobile = b.customer_mobile;
       if (!entry.address && b.customer_address) entry.address = b.customer_address;
       entry.bills.push(b);
-      entry.totalBilled += Number(b.effectiveTotalBill ?? b.total_bill) || 0;
-      entry.totalPaid += Number(b.effectivePayment ?? b.client_payment) || 0;
-      entry.netDue += Number(b.effectiveDueAdvance ?? b.due_advance) || 0;
+      entry.totalBilled = Math.round((entry.totalBilled + (Number(b.effectiveTotalBill ?? b.total_bill) || 0)) * 100) / 100;
+      entry.totalPaid = Math.round((entry.totalPaid + (Number(b.effectivePayment ?? b.client_payment) || 0)) * 100) / 100;
+      entry.netDue = Math.round((entry.netDue + (Number(b.effectiveDueAdvance ?? b.due_advance) || 0)) * 100) / 100;
+      if (Math.abs(entry.netDue) < 0.005) entry.netDue = 0;
     });
 
     return Array.from(map.values())
@@ -2030,14 +2076,11 @@ export default function BillEntryPage() {
       }
       return s + (Number(b.client_payment) || 0);
     }, 0);
-  const sumTotalDue = bills
-    .filter((b) => !b.is_opening_balance)
-    .reduce((s, b) => {
-      if (b.status === "cancelled") {
-        return s - (b.cancel_refund_mode === "keep_advance" ? (Number(b.client_payment) || 0) : 0);
-      }
-      return s + (Number(b.due_advance) || 0);
-    }, 0);
+  const sumTotalDue = Math.round(
+    bills
+      .filter((b) => !b.is_opening_balance)
+      .reduce((s, b) => s + computeEffectiveBillValues(b).net, 0) * 100
+  ) / 100;
 
   // Dedicated calculations for Top KPI Cards (filtered strictly by kpiRange)
   const { kpiTotalInvoices, kpiTotalBilled, kpiTotalCollected } = useMemo(() => {
@@ -2613,8 +2656,8 @@ export default function BillEntryPage() {
           XLSX.writeFile(wb, `CEW_${tag}_Invoices_${ymd(today())}${langTag}.xlsx`);
         }
       } else if (effectiveMode === "due") {
-        const dueBills = durationFilteredBills.filter((b) => (Number(b.due_advance) || 0) > 0);
-        const dueGroups = customerIdGroups.filter((g) => (Number(g.netDue) || 0) > 0);
+        const dueBills = durationFilteredBills.filter((b) => b.status !== "cancelled" && (Number(b.effectiveDueAdvance ?? b.due_advance) || 0) >= 0.005);
+        const dueGroups = customerIdGroups.filter((g) => (Number(g.netDue) || 0) >= 0.005);
 
         let invRows = getInvoicesSheetRows(dueBills, "OUTSTANDING DUE INVOICES");
         let sumRows = getCustomersSummarySheetRows(dueGroups, "DUE CUSTOMERS SUMMARY");
@@ -2654,8 +2697,8 @@ export default function BillEntryPage() {
           XLSX.writeFile(wb, `CEW_Due_Invoices_${ymd(today())}${langTag}.xlsx`);
         }
       } else if (effectiveMode === "advance") {
-        const advBills = durationFilteredBills.filter((b) => (Number(b.due_advance) || 0) < 0);
-        const advGroups = customerIdGroups.filter((g) => (Number(g.netDue) || 0) < 0);
+        const advBills = durationFilteredBills.filter((b) => b.status !== "cancelled" && (Number(b.effectiveDueAdvance ?? b.due_advance) || 0) <= -0.005);
+        const advGroups = customerIdGroups.filter((g) => (Number(g.netDue) || 0) <= -0.005);
 
         let invRows = getInvoicesSheetRows(advBills, "ADVANCE PAYMENT INVOICES");
         let sumRows = getCustomersSummarySheetRows(advGroups, "ADVANCE CUSTOMERS SUMMARY");
@@ -6748,11 +6791,14 @@ export default function BillEntryPage() {
                                       >
                                         {bal > 0 ? `Due: ৳ ${fmt(bal)}` : bal < 0 ? `Adv: ৳ ${fmt(Math.abs(bal))}` : "Settled"}
                                       </div>
-                                      {b.prevBalance !== undefined && b.prevBalance !== 0 && (
-                                        <div style={{ fontSize: "0.7rem", color: "#64748b", marginTop: "2px" }}>
-                                          Net: {b.due_advance > 0 ? `+৳${fmt(b.due_advance)}` : b.due_advance < 0 ? `-৳${fmt(Math.abs(b.due_advance))}` : "৳0"}
-                                        </div>
-                                      )}
+                                      {b.prevBalance !== undefined && b.prevBalance !== 0 && (() => {
+                                        const netVal = Number(b.effectiveDueAdvance ?? b.due_advance) || 0;
+                                        return (
+                                          <div style={{ fontSize: "0.7rem", color: "#64748b", marginTop: "2px" }}>
+                                            Net: {netVal > 0 ? `+৳${fmt(netVal)}` : netVal < 0 ? `-৳${fmt(Math.abs(netVal))}` : "৳0"}
+                                          </div>
+                                        );
+                                      })()}
                                     </td>
                                   )}
                                 </tr>

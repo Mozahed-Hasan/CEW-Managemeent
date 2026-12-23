@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getEntries, createEntry, deleteClientEntries } from "@/lib/db";
-import { isStealthCloaked } from "@/lib/serverAuth";
+import { isStealthCloaked, getAuthUser } from "@/lib/serverAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +31,7 @@ export async function POST(req) {
     const labour_cost = b.labour_cost === "" || b.labour_cost == null ? null : Number(b.labour_cost);
     const transport_cost = b.transport_cost === "" || b.transport_cost == null ? null : Number(b.transport_cost);
 
+    const actor = await getAuthUser(req);
     await createEntry({
       entry_date: date,
       client_name: b.client_name.trim(),
@@ -44,6 +45,7 @@ export async function POST(req) {
       items: Array.isArray(b.items) ? b.items : null,
       labour_cost,
       transport_cost,
+      created_by: actor?.username || "Admin",
     });
     return NextResponse.json({ ok: true });
   } catch (e) {

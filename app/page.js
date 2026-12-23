@@ -8,8 +8,8 @@ const PAGES = [
   {
     key: "quotation",
     href: "/quotation-generator",
-    title: "Quotation Generator",
-    desc: "Create and download professional PDF quotations.",
+    title: "Quotation & Bill Generator",
+    desc: "Create, save, and download professional PDF quotations and bills.",
     icon: (
       <>
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />

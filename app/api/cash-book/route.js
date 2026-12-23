@@ -68,8 +68,8 @@ export async function GET(req) {
           payment_method IS NULL
           OR payment_method = ''
           OR LOWER(payment_method) = 'cash'
-          OR (LOWER(payment_method) NOT LIKE '%bank%' AND LOWER(COALESCE(from_bank, '')) NOT LIKE '%bank%')
         )
+        AND LOWER(COALESCE(from_bank, '')) NOT LIKE '%bank%'
       ORDER BY expense_date DESC, id DESC
     `;
 
